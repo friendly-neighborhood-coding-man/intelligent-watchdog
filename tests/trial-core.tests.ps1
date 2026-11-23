@@ -141,6 +141,8 @@ $d = $p.Evaluate((New-Intent 'LOCAL_FILE_SEARCH' 'board report' 4), 'The board r
 Assert-That (-not $d.Allowed -and $d.Reason -eq 'no_request_cue') 'policy: a passing mention of a report is not a request (model said file, policy says no)'
 $d = $p.Evaluate((New-Intent 'LOCAL_FILE_SEARCH' 'salary spreadsheet' 5), 'Could you pull up the Q3 budget report?', $t0.AddSeconds(90))
 Assert-That (-not $d.Allowed -and $d.Reason -eq 'query_not_in_transcript') 'policy: a query that was not said is rejected'
+$d = $p.Evaluate((New-Intent 'LOCAL_FILE_SEARCH' 'IEA electricity forecast' 51), 'Can we find the latest IEA electricity forecast?', $t0.AddSeconds(95))
+Assert-That (-not $d.Allowed -and $d.Reason -eq 'not_a_document') 'policy: a public-information request labelled as a file search is refused (seen live with Gemini Nano)'
 $d = $p.Evaluate((New-Intent 'WEB_SEARCH' 'IEA electricity forecast' 6), 'Can we find the latest IEA electricity forecast?', $t0.AddSeconds(120))
 Assert-That (-not $d.Allowed -and $d.Reason -eq 'cloud_disabled') 'policy: web search is refused while cloud is disabled (default)'
 $p.CloudEnabled = $true

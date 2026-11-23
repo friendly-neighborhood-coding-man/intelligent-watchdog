@@ -28,7 +28,7 @@ while (Date.now() < deadline) {
   for (const l of st.log.slice(seen)) console.log('  ' + l);
   seen = st.log.length;
   if (st.log.some((l) => /Start failed|ON_DEVICE_UNAVAILABLE/.test(l)) && !st.log.some((l) => /model ready/.test(l))) break;
-  if (st.log.filter((l) => / in \d+ ms -> /.test(l)).length >= 14) { console.log('latency: ' + st.lat); break; }
+  if (st.log.filter((l) => / in \d+ ms -> /.test(l)).length >= 16) { console.log('latency: ' + st.lat); break; }
 }
 console.log('external hosts contacted:', [...hosts].join(', ') || '(none)');
 await ctx.close();

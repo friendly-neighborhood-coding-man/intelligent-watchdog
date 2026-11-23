@@ -105,7 +105,7 @@ async function start() {
     if (a !== 'available') throw new Error('model availability after init: ' + a);
     // Warm-up call: the first prompt loads the model into memory.
     const w0 = performance.now();
-    const warm = await classify({ id: 0, speaker: 'Them', text: 'Good morning, everyone.', context: '' });
+    const warm = await classify({ id: 0, speaker: 'Them', text: 'Good morning, everyone.', context: '' }, 120000);   // first load into memory can be slow
     state.initMs = Math.round(performance.now() - t0);
     log(`On-device model ready (init ${state.initMs} ms, warm-up ${Math.round(performance.now() - w0)} ms, "${warm.action}").`, 'ok');
     await status('on_device_ready', 'Gemini Nano via Firebase AI Logic', state.initMs);
@@ -118,12 +118,12 @@ async function start() {
   }
 }
 
-async function classify(ev) {
+async function classify(ev, timeoutMs = 20000) {
   if (!onDeviceApiPresent(self)) throw new Error('LanguageModel disappeared');
   const t0 = performance.now();
   const result = await Promise.race([
     state.model.generateContent(buildPrompt(ev)),
-    new Promise((_, rej) => setTimeout(() => rej(new Error('on-device inference timed out')), 20000)),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('on-device inference timed out')), timeoutMs)),
   ]);
   const ms = Math.round(performance.now() - t0);
   // Refuse anything that did not run on this device.

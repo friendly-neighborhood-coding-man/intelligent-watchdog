@@ -35,7 +35,14 @@ export const SYSTEM_PROMPT = [
   'Choose WEB_SEARCH only when someone explicitly asks to look up recent or public information that is not in their own files.',
   'Choose NO_ACTION for everything else: greetings, discussion, opinions, a report merely being mentioned, moving to the next slide, thanks.',
   'When unsure, choose NO_ACTION.',
-  'query: for LOCAL_FILE_SEARCH or WEB_SEARCH, 2 to 6 words copied from the line that name the thing to find (for example "Q3 budget report"). For NO_ACTION, an empty string.',
+  'query: for LOCAL_FILE_SEARCH or WEB_SEARCH, 2 to 6 words copied from the line that name the thing to find. For NO_ACTION, an empty string.',
+  'Public facts, forecasts, prices, news or statistics from outside organisations are WEB_SEARCH, not LOCAL_FILE_SEARCH.',
+  'Label only the line to label, not the previous line.',
+  'Examples:',
+  '"Can you open the vendor contract?" -> {"action":"LOCAL_FILE_SEARCH","query":"vendor contract"}',
+  '"Could you look up today\'s euro exchange rate?" -> {"action":"WEB_SEARCH","query":"euro exchange rate today"}',
+  '"Let\'s go through the budget next week." -> {"action":"NO_ACTION","query":""}',
+  '"Give me a minute, I\'m looking for it." -> {"action":"NO_ACTION","query":""}',
 ].join('\n');
 
 export function buildPrompt(event) {

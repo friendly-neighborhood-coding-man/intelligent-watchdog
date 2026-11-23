@@ -596,6 +596,8 @@ namespace Watchdog
         readonly object gate = new object();
 
         static readonly Regex FileCue = new Regex(@"\b(pull (it |that |this )?up|bring (it |that |this )?up|open|find|show|share|where(?:'s| is| are| did| do)|do (you|we|i) have|can (you|we|i|someone) (get|grab|send|find|open|share|pull)|look (for|up)|dig (up|out)|locate|have (it|that) handy|put (it|that) on (the )?screen|screen ?share)\b", RegexOptions.IgnoreCase);
+        // A file request names a document, or says it is ours/saved. "the latest IEA forecast" is not a file request.
+        static readonly Regex FileThing = new Regex(@"\b(file|files|report|deck|presentation|slides?|spreadsheet|sheet|document|doc|docs|pdf|budget|invoice|contract|proposal|memo|minutes|agenda|plan|roadmap|draft|notes|folder|xlsx|docx|pptx|csv|figures|numbers|my|our|i saved|we saved|i sent|you sent)\b", RegexOptions.IgnoreCase);
         static readonly Regex WebCue = new Regex(@"\b(look (it |that )?up|search|google|find|check|what(?:'s| is| are| was| were)|latest|current|recent|today'?s?|forecast|news|how (much|many)|who (is|won|was)|when (is|was|did))\b", RegexOptions.IgnoreCase);
 
         public void Reset() { lock (gate) { lastByAction.Clear(); lastByQuery.Clear(); seenEvents.Clear(); WebCount = 0; } }
@@ -625,6 +627,7 @@ namespace Watchdog
                 if (intent.Source != "manual")
                 {
                     if (d.Action == Actions.File && !FileCue.IsMatch(sourceText ?? "")) { d.Reason = "no_request_cue"; return d; }
+                    if (d.Action == Actions.File && !FileThing.IsMatch(sourceText ?? "")) { d.Reason = "not_a_document"; return d; }
                     if (d.Action == Actions.Web && !WebCue.IsMatch(sourceText ?? "")) { d.Reason = "no_request_cue"; return d; }
                 }
 

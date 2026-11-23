@@ -185,7 +185,7 @@ public class ClcxHelper : NativeWindow, IDisposable
             var sw = Stopwatch.StartNew();
             var hits = Files != null ? Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
             Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits");
-            uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null);
+            if (hits.Count > 0) uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null);   // nothing found: stay silent
         }
         else if (!d.Allowed && d.Reason == "cloud_disabled")
             uiCtx.Post(_ => m.ShowNote("Web lookup possible; turn on Cloud search to allow it."), null);
@@ -733,7 +733,7 @@ public class MeetingAssist
         tpanel.CanOpen = p => host.Files != null && host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p);
         tpanel.Show();
         ClassifierChanged();
-        if (host.Bridge != null && !host.Bridge.Paired) ShowPairCode();
+        if (host.Bridge != null && !host.OnDeviceReady) ShowPairCode();
         if (host.Transcriber == "synthetic")
         {
             synth = Watchdog.SyntheticScript.Parse(File.ReadAllText(host.SyntheticFixture));
