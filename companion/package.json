@@ -7,13 +7,14 @@
   "type": "module",
   "scripts": {
     "build": "esbuild src/companion.js src/teleprompter.js --bundle --format=esm --target=chrome130 --outdir=dist --legal-comments=linked",
-    "test": "node --test ../tests/companion.tests.mjs"
+    "test": "node --test test/companion.tests.mjs"
   },
   "dependencies": {
     "double-metaphone": "^2.0.1",
     "firebase": "13.4.0"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.65.1"
   }
 }

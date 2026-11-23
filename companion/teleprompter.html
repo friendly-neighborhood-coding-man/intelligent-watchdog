@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teleprompter (Meeting Supporter trial)</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/dist/teleprompter.js"></script>
+</head>
+<body>
+<main class="tp">
+  <h1>Teleprompter <small>follows your speech, English only</small></h1>
+  <details id="setup" open>
+    <summary>Script</summary>
+    <textarea id="input" placeholder="Paste your script. Blank lines separate paragraphs."></textarea>
+    <div class="controls"><button id="load">Load script</button> <button id="sample">Sample script</button></div>
+  </details>
+  <div class="controls">
+    <button id="listen">Start listening (on-device)</button>
+    <button id="stop" disabled>Stop</button>
+    <button id="install" hidden>Install on-device English speech model</button>
+    <button id="simulate">Simulate a speaker</button>
+    <span>Speech: <b id="engine" class="badge">checking...</b></span>
+    <span class="small">Click any word to jump there. Up/Down arrows move by paragraph.</span>
+  </div>
+  <div id="heard"></div>
+  <div id="script" tabindex="0"></div>
+  <p class="small">Position: <span id="posinfo">-</span>. Match time: <span id="matchms">-</span>. Speech never leaves this device: recognition runs only with <code>processLocally</code>; when Chrome cannot do that, listening stays off.</p>
+</main>
+</body>
+</html>

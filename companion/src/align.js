@@ -72,6 +72,7 @@ export const CFG = {
   GLOBAL_ACCEPT: 0.72,   // and this raw similarity
   CONFIRM_RADIUS: 6,     // a far jump must be seen twice within this many words
   SPOKEN_TAIL: 12,       // words of recent speech used for matching
+  MIN_KNOWN: 0.6,        // share of spoken words that must exist in the script to count as on-script
 };
 
 export class ScriptTracker {
@@ -98,11 +99,14 @@ export class ScriptTracker {
   setPosition(i) { this.pos = Math.max(0, Math.min(this.words.length, i)); this.heard = []; this.pendingFar = null; return this.pos; }
   paraOf(i) { return this.words[Math.min(i, this.words.length - 1)]?.para ?? 0; }
 
+  // Collapse stutters and drop words the script never uses (ASR phantoms). If most of what was said is not
+  // in the script at all, it is off-script talk: report that instead of matching the few common words left.
   clean(spokenText) {
-    let s = tokenize(spokenText);
+    const s = tokenize(spokenText);
     const d = s.filter((t, i) => i === 0 || t !== s[i - 1]);
     const known = d.filter((t) => this.index.has(t));
-    return known.length >= 2 ? known : d;
+    if (d.length >= 3 && known.length / d.length < CFG.MIN_KNOWN) return { toks: [], offScript: true };
+    return { toks: known.length >= 2 ? known : d, offScript: false };
   }
 
   candidates(spoken, from, to) {
@@ -125,7 +129,8 @@ export class ScriptTracker {
   // Feed recognised speech (a final or interim result). Returns { pos, moved, why }.
   // Nothing moves without speech, so silence holds the position.
   feed(spokenText) {
-    const fresh = this.clean(spokenText);
+    const { toks: fresh, offScript } = this.clean(spokenText);
+    if (offScript) { this.heard = []; return { pos: this.pos, moved: false, why: 'off-script' }; }
     if (fresh.length === 0) return { pos: this.pos, moved: false, why: 'empty' };
     this.heard = [...this.heard, ...fresh].slice(-CFG.SPOKEN_TAIL);
     const tries = [fresh.slice(-CFG.SPOKEN_TAIL), this.heard];

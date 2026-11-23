@@ -7,7 +7,8 @@
 param(
     [switch]$Enable, [switch]$Disable, [switch]$Status,
     [string[]]$Folder, [ValidateSet('local', 'synthetic', 'groq')][string]$Transcriber,
-    [string]$Model, [int]$ChunkSec, [double]$SyntheticSpeed, [switch]$Restart
+    [string]$Model, [int]$ChunkSec, [double]$SyntheticSpeed, [switch]$Restart,
+    [string]$ChromeProfile   # e.g. D:\AI\chrome-companion; "default" = your normal Chrome
 )
 $ErrorActionPreference = 'Stop'
 $dataDir = Join-Path $env:LOCALAPPDATA 'clcx'
@@ -28,7 +29,8 @@ if ($Transcriber) { $cfg.transcriber = $Transcriber }
 if ($Model) { $cfg.whisperModel = $Model }
 if ($ChunkSec) { $cfg.chunkSec = $ChunkSec }
 if ($SyntheticSpeed) { $cfg.syntheticSpeed = $SyntheticSpeed }
-if ($Enable -or $Disable -or $Folder -or $Transcriber -or $Model -or $ChunkSec -or $SyntheticSpeed) {
+if ($ChromeProfile) { if ($ChromeProfile -eq 'default') { $cfg.Remove('chromeProfile') } else { $cfg.chromeProfile = $ChromeProfile } }
+if ($Enable -or $Disable -or $Folder -or $Transcriber -or $Model -or $ChunkSec -or $SyntheticSpeed -or $ChromeProfile) {
     $cfg | ConvertTo-Json -Depth 4 | Set-Content $cfgPath -Encoding utf8
     Write-Host "Saved $cfgPath"
 }
@@ -46,6 +48,7 @@ $companion = Join-Path $PSScriptRoot 'companion'
     CompanionBuilt    = if (Test-Path "$companion\dist\companion.js") { 'ok' } else { 'no: cd companion; npm ci; npm run build' }
     FirebaseConfig    = if (Test-Path "$companion\firebase-config.local.json") { 'ok (gitignored)' } else { 'MISSING: companion\firebase-config.local.json' }
     CompanionUrl      = "http://localhost:$($cfg.port)/"
+    ChromeProfile     = if ($cfg.chromeProfile) { $cfg.chromeProfile + " (drive free: " + [math]::Round((Get-PSDrive ($cfg.chromeProfile.Substring(0,1))).Free / 1GB) + " GB; Gemini Nano needs 20)" } else { "your default Chrome (C: free: " + [math]::Round((Get-PSDrive C).Free / 1GB) + " GB; Gemini Nano needs 20)" }
 } | Format-List
 
 if ($Restart) {

@@ -91,6 +91,7 @@ public class ClcxHelper : NativeWindow, IDisposable
     public string SyntheticFixture;
     public double SyntheticSpeed = 1.0;
     public bool LogPrivateText;
+    public string ChromeExe, ChromeProfile;   // optional: a dedicated Chrome profile for the companion (Gemini Nano needs 20 GB free on its drive)
     SynchronizationContext uiCtx;
     ContextMenuStrip menu;
 
@@ -134,7 +135,7 @@ public class ClcxHelper : NativeWindow, IDisposable
     public void OpenCompanion()
     {
         if (Bridge == null) { Notify("The companion bridge is not running; see the log.", ToolTipIcon.Error); return; }
-        try { Process.Start(new ProcessStartInfo(Bridge.Url) { UseShellExecute = true }); } catch {}
+        OpenInBrowser(Bridge.Url);
         if (!Bridge.Connected) Notify("Companion pairing code: " + Bridge.PairCode + "  (type it in the page, then click Start)");
         if (meeting != null) meeting.ShowPairCode();
     }
@@ -142,7 +143,21 @@ public class ClcxHelper : NativeWindow, IDisposable
     public void OpenTeleprompter()
     {
         if (Bridge == null) { Notify("The companion bridge is not running; see the log.", ToolTipIcon.Error); return; }
-        try { Process.Start(new ProcessStartInfo(Bridge.Url + "teleprompter.html") { UseShellExecute = true }); } catch {}
+        OpenInBrowser(Bridge.Url + "teleprompter.html");
+    }
+
+    void OpenInBrowser(string url)
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(ChromeExe) && File.Exists(ChromeExe) && !string.IsNullOrEmpty(ChromeProfile))
+            {
+                Directory.CreateDirectory(ChromeProfile);
+                Process.Start(new ProcessStartInfo(ChromeExe, "--user-data-dir=\"" + ChromeProfile + "\" --no-first-run --no-default-browser-check \"" + url + "\"") { UseShellExecute = false });
+            }
+            else Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex) { Log("trial: could not open " + url + ": " + ex.Message); }
     }
 
     public string ClassifierLabel()
@@ -1288,6 +1303,10 @@ if ($Trial) {
     $h.SyntheticFixture = if ($Trial.syntheticFixture) { [string]$Trial.syntheticFixture } else { Join-Path $PSScriptRoot 'tests\fixtures\synthetic-meeting.txt' }
     if ($Trial.syntheticSpeed) { $h.SyntheticSpeed = [double]$Trial.syntheticSpeed }
     $h.LogPrivateText = [bool]$Trial.logPrivateText
+    if ($Trial.chromeProfile) {
+        $h.ChromeProfile = [Environment]::ExpandEnvironmentVariables([string]$Trial.chromeProfile)
+        $h.ChromeExe = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    }
     $port = if ($Trial.port) { [int]$Trial.port } else { 47613 }
     $folders = [string[]]@($Trial.indexFolders | Where-Object { $_ })
     $h.StartTrial($folders, (Join-Path $dataDir 'trial\file-index.json'), $port, (Join-Path $PSScriptRoot 'companion'))

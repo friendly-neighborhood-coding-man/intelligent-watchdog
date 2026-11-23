@@ -979,6 +979,7 @@ namespace Watchdog
                 return Tuple.Create(200, ct, File.ReadAllBytes(f));
             }
             if (r.Method == "GET" && r.Path == "/api/health") return Json(200, new { ok = true });
+            if (r.Method == "GET" && r.Path == "/favicon.ico") return Tuple.Create(204, "image/x-icon", new byte[0]);
             if (!r.Path.StartsWith("/api/")) return Err(404, "not found");
             if (r.Method != "GET" && r.Method != "POST") return Err(400, "method");
             if (r.Method == "POST")
