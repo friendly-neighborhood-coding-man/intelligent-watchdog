@@ -217,7 +217,8 @@ Also added:
 | `tests/browser.e2e.ps1` (real Chrome) | 20/20, including the new staged-diagnostics checks |
 | `companion/test/bridge-timeout.e2e.mjs` (real Chrome) | 6/6 |
 | `tests/trial-e2e.ps1` (running helper, synthetic transcriber) | 19/19, including private transcript folder, quick stop and back-to-back cycles |
-| Classic rollback | not re-run this round (no change to classic code paths except the shared non-blocking transcript open, which is Trial-only) |
+| Classic rollback | `trial.ps1 -Disable -Restart`: helper reports "Ctrl+Alt+M starts meeting assist", bridge port closed; re-enabled afterwards |
+| `trial.ps1 -Restart` | fixed: it could silently start nothing when the new copy lost the race for the old instance's single-instance mutex. It now waits for the mutex and the task to clear, and retries once. Two consecutive restarts verified (23 s each with no recompile; the first start after a code change compiles for about 2 minutes). |
 
 ### 9.3 Acoustic rerun after confirmed `on_device_ready`, **load NOT matched**
 
