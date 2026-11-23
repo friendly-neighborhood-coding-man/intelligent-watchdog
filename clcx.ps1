@@ -184,7 +184,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         {
             var sw = Stopwatch.StartNew();
             var hits = Files != null ? Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
-            Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits");
+            Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits, card at " + DateTime.Now.ToString("HH:mm:ss.fff"));
             if (hits.Count > 0) uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null);   // nothing found: stay silent
         }
         else if (!d.Allowed && d.Reason == "cloud_disabled")

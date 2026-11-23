@@ -128,3 +128,61 @@ e66e7ae Trial V0.1: companion page, rules fallback routing, local Whisper defaul
 New: `src/TrialCore.cs`, `src/TrialUi.cs`, `trial.ps1`, `companion/` (`index.html`, `teleprompter.html`, `style.css`, `src/{companion,classifier,web,align,teleprompter}.js`, `test/*.mjs`, `package.json`, `package-lock.json`), `demo/make-demo-files.ps1`, `tests/{_core.ps1,TestSink.cs,trial-core.tests.ps1,build.tests.ps1,trial-e2e.ps1,whisper-bench.ps1,live-local-asr.ps1,live-ondevice.ps1,browser.e2e.ps1}`, `tests/fixtures/synthetic-meeting.txt`, `THIRD_PARTY_NOTICES.md`, `licenses/Apache-2.0-promptme-ai.txt`, this report.
 Changed: `clcx.ps1` (trial hooks; classic behaviour unchanged except the cross-drive local-Whisper fix and `$WhisperModel` now pointing to `D:\AI\models\whisper\ggml-base.en.bin`), `README.md`, `.gitignore`.
 Outside the repo: `D:\AI\models\whisper\ggml-base.en.bin`, `D:\AI\chrome-companion\` (Chrome profile with Gemini Nano), `%LOCALAPPDATA%\clcx\trial.json`, `%LOCALAPPDATA%\clcx\trial\file-index.json`.
+
+## 8. Real-world validation, round 1 (2026-11-23 evening)
+
+Three kinds of test are kept apart here:
+- **SYNTHETIC**: generated text or audio fed straight into the software (sections 3 and 5).
+- **ACOUSTIC**: Windows text-to-speech played through the laptop speakers and picked up by the **real microphone** (teleprompter) or the real system-audio capture (meeting). This exercises the real hardware path, but the voice is not human.
+- **LIVE HUMAN VOICE**: you speaking into the microphone. **Not run yet**; `tests/live-voice.ps1` is ready for that session.
+
+### 8.1 Chrome on-device speech recognition
+
+Installed in the companion profile through the page's **Install on-device English speech model** button, a real click. It took **95 s**, and `SpeechRecognition.available({langs:['en-US'], processLocally:true})` went from `downloadable` to `available`. Recognition then ran with `processLocally = true`, and **0 external requests** were seen.
+
+### 8.2 Teleprompter, ACOUSTIC (`companion/test/tp-acoustic.mjs`, analysed with `tp-analyze.mjs`)
+
+The speech was 6 utterances, 44.5 s of audio: paragraph 1, a 6 s pause, paragraph 2, an off-script remark, then paragraphs 4 to 6 with paragraph 3 skipped.
+
+| Check | Result |
+|---|---|
+| Follows sequential speech | Yes. Interim results move the highlight word by word. |
+| Holds during silence | Yes. It never advanced past the last spoken word. The 5 moves during the pause were catch-up to words already said (overshoot 0). |
+| Off-script remark | **Moved 6 words.** "...for a second" matched "the second quarter" in the skipped paragraph. It's a small drift, but not zero. |
+| Skipped paragraph | Reacquired immediately at "We plan..." (paragraph 4). It was a local match, not the global search. |
+| Reaches the end | Yes (86 of 86 words). |
+| **Speech-to-scroll lag** | Paragraphs 1 and 2: **3.0 s** from speech start to the first highlighted word, and 3.0 to 4.2 s from speech end to the paragraph's last word. Paragraphs 4 to 6: **5.4 to 8.5 s**. The lag **grew during the 45 s run**. Interim results kept arriving word by word, but further behind, so Chrome's on-device recognizer fell behind real time on this laptop. These figures are upper bounds that include the unmeasured start delay of the audio player. |
+| Alignment cost | Under 1 ms per update. |
+
+Text-to-speech timing note: SAPI's `AudioPosition` overstated the WAV's length (60.1 s reported vs 44.5 s actual), so all timings above come from the WAV's own energy envelope.
+
+### 8.3 Meeting helper with everything running, ACOUSTIC (`tests/acoustic-meeting.ps1`)
+
+Running together: helper in Trial mode with local Whisper `base.en` (15 s chunks), companion with Gemini Nano, and the teleprompter tab listening, all in the same Chrome profile. The 16 fixture lines were played as speech through the speakers (104.6 s by SAPI; real audio about 75 s).
+
+| Measurement | Result |
+|---|---|
+| **Speech-to-file-card**, "Could you pull up the Q3 budget report?" | **18.6 s** (end of the spoken sentence to the card) |
+| **Speech-to-file-card**, "...where did I save the presentation from Friday?" | **20.7 s** |
+| Where the time goes | Waiting for the 15 s chunk to close, then **4 to 13 s Whisper per chunk** (1 s when it ran alone earlier), then 3 to 5 s Nano classification, then under 15 ms search. |
+| On-device decisions | 16 lines: 2 correct file cards; repeated request suppressed; IEA request classified WEB and held back (`cloud_disabled`); 2 model mistakes refused by the policy; 0 wrong cards. |
+| Nano latency under load | median **4.6 s** (17 calls; 3.1 s for the first calls rising to 5.5 s), vs 3.2 s with nothing else running. Cold start 29.5 s. |
+| Teleprompter during the meeting | The tab ended with `speech error: no-speech` and gave no usable measurement while the meeting ran. Not diagnosed; recorded as a failure. |
+| Network | 0 external requests from the companion profile. |
+
+**CPU and RAM in the same run**, sampled about every 0.7 to 1.7 s. Percentages are of all 12 logical cores.
+
+| Process group | Idle (all loaded, before the meeting) | During the meeting, average | During the meeting, max |
+|---|---|---|---|
+| Helper (pwsh + C#) | 0.0% CPU, 145 MB | 0.4%, 106 to 163 MB | 2.2% |
+| FFmpeg / whisper.cpp (per chunk) | none | 1.1% avg | 6.8%, 528 MB |
+| Companion Chrome (13 processes: Nano + speech + 2 tabs) | 3.4 GB | 12.0%, 3.5 GB | 29.9%, 3.6 GB |
+| Whole system | 49% CPU, **278 MB free RAM** | 50% CPU, 736 MB free | **100% CPU** peaks |
+
+**Finding: the 16 GB laptop is at its memory limit.** The companion's Chrome holds about 3.4 to 3.6 GB once Gemini Nano and the speech model are loaded. The rest of the machine was already heavily used: Claude desktop processes about 1.7 GB, Edge 1.2 GB, your normal Chrome 0.8 GB, plus WSL and Docker. Free RAM dropped to 278 MB, and Whisper chunk times rose 4 to 13x. With the companion closed, free RAM was 5.1 GB. No component crashed, and the transcript was complete (21 lines). But latency targets in the single-digit seconds are not reachable on this machine with all of this open.
+
+### 8.4 Not done yet in this round
+
+- **Live human voice**: teleprompter and meeting. Run `pwsh -NoProfile -File tests\live-voice.ps1` (about 6 minutes, you at the laptop).
+- The **microphone ("Me") path** with a real voice. In acoustic tests the laptop mic picked up the speakers too quietly to produce "Me" lines; all lines came from system audio.
+- No architecture changes were made, as you asked. Candidate fixes to discuss after the human-voice baseline: shorter Whisper chunks; one Prompt API session reused instead of one per call (this needs a Firebase SDK option or a change upstream); running the teleprompter and the meeting at different times; closing other heavy apps.
