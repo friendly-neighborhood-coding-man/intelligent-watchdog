@@ -69,7 +69,16 @@ function Stop-Meeting([int]$TimeoutSec = 90) {
     $s = Get-HelperState
     if ($s.meeting -eq 'idle') { return $null }
     if ($s.meeting -eq 'running') { Send-MeetingHotkey }
-    $null = Wait-MeetingState 'idle' $TimeoutSec
+    # Under heavy load a synthetic hotkey can be lost while the helper's UI thread is stalled. If the helper still
+    # reports 'running' (not 'stopping') after 15 s, send it once more: state-checked, so it cannot start a meeting.
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $retried = $false
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
+        $s = Get-HelperState
+        if ($s.meeting -eq 'idle') { return $null }
+        if (-not $retried -and $sw.Elapsed.TotalSeconds -gt 15 -and $s.meeting -eq 'running') { Write-Warning 'stop hotkey not taken yet; sending it once more'; Send-MeetingHotkey; $retried = $true }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "HARNESS: meeting did not stop within $TimeoutSec s (now '$($s.meeting)')."
 }
 
 # The 6-digit code is only on the popup (never in files or HTTP). Requires a running meeting and an unpaired/not-ready companion.

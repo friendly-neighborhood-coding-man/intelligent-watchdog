@@ -332,3 +332,83 @@ Not proposed now:
 - Concurrent Whisper (CPU and RAM feasibility not benchmarked; you asked not to).
 - A reused Nano session (needs an SDK option).
 - A smaller Whisper model (base.en is already the smallest English model with low WER here).
+
+## 11. Pause-aware chunking experiment (branch `experiment/pause-aware-chunking`, 2026-11-24 03:30 to 06:20 KST)
+
+**What was built (opt-in; fixed 15 s stays the default and the rollback):**
+- `trial.ps1 -ChunkMode pause -PauseMs 700 -MinChunkSec 3`.
+- Each capture source tracks speech per 100 ms window (`Watchdog.LevelTracker`). The noise floor uses minimum statistics: the quietest window of the last 8 s.
+- A 100 ms timer cuts the chunk when every source has been quiet for `PauseMs`, the chunk is at least `MinChunkSec` long, and it holds at least 300 ms of speech; it always cuts at the 15 s cap (`Watchdog.PauseChunker`).
+- Cuts land only inside silence, except at the cap. Wall-clock timestamps, Me/Them separation, transcript order, the single Whisper worker (no concurrency) and local-only processing are unchanged.
+- The log now records each rotation's length, reason and queue depth, and each chunk's wait before transcription.
+
+**How it was tested.** Same TTS voice and the same files in every configuration:
+- Fixtures in `tests/fixtures/chunking`: ordinary conversation, short utterances, pauses of 400 to 900 ms inside sentences, continuous speech, and "noisy" (conversation under pink noise, with 10 s of noise first).
+- **Offline:** `tests/chunk-sim.ps1` replays the helper's exact decision code on recorded audio and runs the helper's own Whisper command chunk by chunk. It measures WER, lost and duplicated words, whether each request stayed in one segment, transcript-ready time with a single-worker queue, and CPU.
+- **Live:** `tests/chunk-bench.ps1` plays the audio through the speakers into a real Trial meeting with Gemini Nano, alternating configurations, with a 15 s baseline before each.
+- 106/106 core tests, including 11 new chunking unit tests. Build, JS 15/15 and browser e2e all pass. Classic and fixed modes are unchanged.
+
+### 11.1 Offline (no playback; transcript-ready latency, which excludes Nano and the card)
+
+| Fixture | fixed 15 s | pause, min 1.5 s | pause, min 3 s | pause, min 5 s |
+|---|---|---|---|---|
+| conversation: ready median / max | 7.4 / 15.4 s | 1.9 / 2.6 s | 1.9 / 2.8 s | 2.8 / 6.8 s |
+| conversation: WER (lost, duplicated) | 0.008 (0, 1) | 0 | 0 | 0 |
+| noisy: WER (lost, duplicated) | 0.023 (1, 2) | 0 | 0 | 0 |
+| mid-sentence pauses: requests kept in one segment | 2/3 | 1/3 | 1/3 | 2/3 |
+| continuous speech: ready | 17.1 s | 16.6 s | 17.5 s | 17.7 s (the cap decides; no pause to cut at) |
+| Whisper CPU-seconds per audio-second (conversation) | 0.063 | 0.21 | 0.17 | 0.13 |
+
+- No lost, duplicated or truncated words at pause cuts. Fixed cuts inside speech caused the only errors.
+- With a 700 ms threshold, a pause of 800 ms inside "Can you open … the team offsite agenda" splits the request. With 1000 ms, all 3 requests stayed intact offline.
+- Each Whisper run costs about 1.5 s whatever its length, so pause cutting raises Whisper CPU 2 to 3.5x.
+
+### 11.2 Live, quiet machine (5.4 to 6.2 GB free, 8 to 17% baseline CPU)
+
+| Config (2 rounds) | Card latency median / P95 | Requests found | False cards | Whisper queue wait P95 | Nano P95 | Avg system CPU |
+|---|---|---|---|---|---|---|
+| fixed 15 s (run A) | 15.3 / 21.2 s | **18/20** | 0 | 0 s | 4.1 s | 15.2% |
+| pause 700 ms, min 1.5 s | **7.8** / 10.6 s | 15/20 | 0 | 4.8 s | 8.5 s | 16.8% |
+| pause 700 ms, min 3 s | 8.5 / 15.7 s | 16/20 | 0 | 5.1 s | 8.8 s | 16.8% |
+| pause 700 ms, min 5 s | 9.3 / 17.0 s | 15/20 | 0 | 0 s | 8.4 s | 15.7% |
+| fixed 15 s (run B) | 12.3 / 22.2 s | 14/18 | 0 | 0 s | 8.6 s | 20.3% |
+| pause 1000 ms, min 3 s | 8.6 / 27.1 s | **16/18** | 0 | 15.7 s | 9.1 s | 26.9% |
+| pause 1000 ms, min 1.5 s | 11.3 / 20.0 s | 14/18 | 0 | 14.1 s | 9.3 s | 22.8% |
+
+- Run B had more background load: ChatGPT was open again, with 7.5 to 16.7% baseline CPU.
+- Excluded from the table: continuous speech. Its request timing estimate inside one long run-on utterance proved unreliable (all configurations showed about 37 to 48 s); the offline result above stands.
+- Why requests were missed:
+  - Split requests at mid-sentence pauses ("Can you open?" + "the team offsite agenda.") became `empty_query`.
+  - The policy's **8 s cooldown between any two file lookups** blocked a distinct second request when chunks delivered both within 8 s ("where did I save the presentation from Friday" in conversation and noisy). That is a policy interaction, not a chunking defect.
+- Them-line WER stayed between 0 and 0.054 in every configuration. RAM was unchanged (helper plus FFmpeg about 660 MB peak, companion Chrome about 3.24 GB).
+
+### 11.3 Live under realistic load (Phase 4)
+
+Load: `companion/test/meeting-load.mjs` runs a two-party WebRTC call in Chrome, with a 720p camera stream (Chrome's synthetic test camera, real VP8 encode and decode) and a real screen share at 15 fps. The usual background apps were also open (ChatGPT, Claude, Edge, Chrome).
+
+| Config (2 rounds) | Card median / P95 | Requests found | Whisper per chunk median / P95 | Whisper queue wait median / P95 / max | Nano median | Avg system CPU | Them WER median (max) |
+|---|---|---|---|---|---|---|---|
+| fixed 15 s | **15.0 / 34.4 s** | 12/18 | 3.3 / 25.4 s | 0 / 11.1 / 11.8 s | 4.0 s | **31%** | 0.043 (0.231) |
+| pause 1000 ms, min 3 s | 28.5 / 41.6 s | 17/18 | 5.2 / 14.5 s | **10.9 / 49.0 / 54.9 s** | 8.7 s | **43.5%** | 0.062 (0.138) |
+
+- Under load, Whisper on this i5 runs close to, and sometimes slower than, real time. One 15 s chunk took 25 s.
+- Pause cutting multiplies Whisper runs (about 1.5 s fixed cost each), so a **backlog builds up**: chunks waited up to 55 s before transcription. That nearly doubles card latency and adds 12 CPU points.
+- Pause cutting found more requests (17/18 vs 12/18), because its cuts fall in silence while fixed cuts fall mid-sentence under a slow UI thread. But cards arrived too late to be useful mid-conversation.
+- Both configurations showed helper UI-thread stalls under load (up to 8 s; 2 logged in this run), which stretched fixed chunks to 17 to 22 s.
+- WER rose for both under load, up to 0.23 for fixed 15 s and 0.14 for pause.
+- The first Phase 4 attempt was aborted: a stop hotkey was lost during a UI stall. The harness now re-sends it once, still checking state first.
+
+### 11.4 Recommendation
+
+**Do not promote pause-aware chunking.** On a quiet machine it roughly halves the median card latency (7.8 to 9.3 s vs 12 to 15 s). But:
+- Under realistic meeting load it makes latency worse (28.5 vs 15.0 s median) and uses more CPU, because the single Whisper worker can't keep up with the extra runs.
+- With a 700 ms threshold it also misses more requests that contain a pause.
+
+Keep **fixed 15 s as the default**. Leave pause-aware chunking as an opt-in, documented experiment (`-ChunkMode pause -PauseMs 1000 -MinChunkSec 3` was the best variant) for machines with CPU headroom.
+
+Smaller next steps the data points to (not implemented):
+1. Make the policy cooldown apply only to the same query (duplicates are already suppressed). This caused misses in every configuration, including fixed.
+2. Guard against backlog: if a chunk is waiting more than one chunk length, merge pending chunks before transcribing, or fall back to fixed cuts.
+3. Run Whisper at below-normal priority, so the UI thread (hotkeys, popup) and Nano stay responsive under load.
+
+Each would need the same A/B before adoption.

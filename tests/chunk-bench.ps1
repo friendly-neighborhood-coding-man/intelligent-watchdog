@@ -11,7 +11,8 @@
 param(
     [int]$Rounds = 2,
     [string[]]$Configs = @('fixed15', 'pause1.5', 'pause3', 'pause5'),
-    [string[]]$Fixtures = @('conversation', 'mid-sentence-pauses', 'noisy', 'short-utterances', 'continuous')
+    [string[]]$Fixtures = @('conversation', 'mid-sentence-pauses', 'noisy', 'short-utterances', 'continuous'),
+    [switch]$MeetingLoad   # Phase 4: run companion\test\meeting-load.mjs (video call + screen share) throughout
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_helper.ps1')
@@ -58,13 +59,22 @@ function Get-Baseline {
 $fx = @{}; foreach ($f in $Fixtures) { $fx[$f] = Get-Fixture $f }
 $results = @()
 $cfgOrder = @(); for ($r = 0; $r -lt $Rounds; $r++) { $rot = $r % $Configs.Count; $cfgOrder += ,(@($Configs[$rot..($Configs.Count - 1)]) + @(if ($rot) { $Configs[0..($rot - 1)] })) }
+$loadJob = $null
 try {
+    if ($MeetingLoad) {
+        Remove-Item (Join-Path $env:TEMP 'meeting-load.stop') -ErrorAction SilentlyContinue
+        $loadJob = Start-Job -ScriptBlock { param($dir) Set-Location $dir; node test\meeting-load.mjs 240 2>&1 } -ArgumentList (Join-Path $root 'companion')
+        Start-Sleep 20
+        Write-Host ('meeting load: ' + ((Receive-Job $loadJob -Keep | Select-Object -Last 1) -join ''))
+    }
     for ($r = 0; $r -lt $Rounds; $r++) {
         foreach ($cfg in $cfgOrder[$r]) {
             Write-Host "`n=== round $($r + 1) / $Rounds, config $cfg ===" -ForegroundColor Yellow
+            # Config names: fixed15, pause<min s>[@<pause ms>] (pause default 700 ms), e.g. pause3@1000.
             $mode = if ($cfg -like 'pause*') { 'pause' } else { 'fixed' }
-            $min = if ($mode -eq 'pause') { $cfg -replace 'pause', '' } else { '3' }
-            pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode $mode -MinChunkSec $min -PauseMs 700 -OpenTranscript off -Restart | Select-Object -Last 1 | Out-Host
+            $min = if ($mode -eq 'pause') { ($cfg -replace 'pause', '') -replace '@.*$', '' } else { '3' }
+            $pms = if ($cfg -match '@(\d+)$') { $Matches[1] } else { '700' }
+            pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode $mode -MinChunkSec $min -PauseMs $pms -OpenTranscript off -Restart | Select-Object -Last 1 | Out-Host
             $null = Assert-HelperReady 'local'; Reset-Meeting
             $base = Get-Baseline
             # Companion: pairing via a short setup meeting, then on-device readiness or abort.
@@ -78,13 +88,13 @@ try {
             $cold = ((Get-Content "$cdir\companion.ready" -Raw | ConvertFrom-Json).diag.stages | Where-Object stage -eq 'warm-up').ms
             $fOrder = @($Fixtures[($r % $Fixtures.Count)..($Fixtures.Count - 1)]) + @(if ($r % $Fixtures.Count) { $Fixtures[0..(($r % $Fixtures.Count) - 1)] })
             foreach ($f in $fOrder) {
-                $F = $fx[$f]
+                $fix = $fx[$f]
                 $hp = (Get-HelperState).pid
                 $m = Start-Meeting
                 $samples = [System.Collections.Generic.List[object]]::new()
-                $player = New-Object Media.SoundPlayer $F.wav; $player.Load()
+                $player = New-Object Media.SoundPlayer $fix.wav; $player.Load()
                 $playStart = [DateTimeOffset]::Now; $player.Play()
-                $wavSec = (Get-Item $F.wav).Length / 44100.0
+                $wavSec = (Get-Item $fix.wav).Length / 44100.0
                 $until = (Get-Date).AddSeconds($wavSec + 20)
                 while ((Get-Date) -lt $until) {
                     $ps = @(Get-Process -Id $hp -ErrorAction SilentlyContinue) + @(Get-Process ffmpeg -ErrorAction SilentlyContinue)
@@ -96,7 +106,7 @@ try {
                 $log = Read-LogSince $m.LogMark
                 $mode2 = [regex]::Match($log, 'chunking: (.+)').Groups[1].Value.Trim()
                 $cards = @([regex]::Matches($log, 'file search \d+ ms, (\d+) hits, top (\S+), card at (\d\d:\d\d:\d\d\.\d{3})') | ForEach-Object { [pscustomobject]@{ file = (Get-FileName $_.Groups[2].Value); at = [datetime]::ParseExact($_.Groups[3].Value, 'HH:mm:ss.fff', $null); used = $false } })
-                $per = foreach ($q in $F.requests) {
+                $per = foreach ($q in $fix.requests) {
                     $spokenEnd = $playStart.LocalDateTime.AddMilliseconds($q.endMs)
                     if ($q.file -eq 'SUPPRESSED') { [pscustomobject]@{ phrase = $q.phrase; expected = 'no card (duplicate)'; latencySec = $null; outcome = 'checked below' }; continue }
                     $c = $cards | Where-Object { -not $_.used -and $_.file -eq $q.file -and $_.at -gt $spokenEnd.AddSeconds(-1) } | Select-Object -First 1
@@ -104,8 +114,8 @@ try {
                     else { [pscustomobject]@{ phrase = $q.phrase; expected = $q.file; latencySec = $null; outcome = 'MISSED' } }
                 }
                 $extra = @($cards | Where-Object { -not $_.used })
-                $falseCards = @($extra | Where-Object { $F.expectFiles -notcontains $_.file })
-                $dupCards = @($extra | Where-Object { $F.expectFiles -contains $_.file })
+                $falseCards = @($extra | Where-Object { $fix.expectFiles -notcontains $_.file })
+                $dupCards = @($extra | Where-Object { $fix.expectFiles -contains $_.file })
                 $tx = [regex]::Match($log, 'stopped, transcript: (.+?\.txt)').Groups[1].Value
                 $them = if ($tx -and (Test-Path $tx)) { @(Get-Content $tx | Where-Object { $_ -match '\] Them: ' } | ForEach-Object { $_ -replace '^.*?\] Them: ', '' }) } else { @() }
                 $me = if ($tx -and (Test-Path $tx)) { @(Get-Content $tx | Where-Object { $_ -match '\] Me: ' }).Count } else { 0 }
@@ -118,7 +128,7 @@ try {
                     whisperMs = @([regex]::Matches($log, 'whisper (Them|Me) \d+s, \d+ segments \((\d+) ms\)') | ForEach-Object { [int]$_.Groups[2].Value })
                     nanoMs = @([regex]::Matches($log, 'companion event \d+ \[on_device, (\d+) ms\]') | ForEach-Object { [int]$_.Groups[1].Value })
                     preflightSkips = @([regex]::Matches($log, 'companion event \d+ \[rules_fallback, 0 ms\]')).Count
-                    themWER = Get-Wer (Get-Words ($F.lines -join ' ')) (Get-Words ($them -join ' ')); themLines = $them.Count; meLines = $me
+                    themWER = Get-Wer (Get-Words ($fix.lines -join ' ')) (Get-Words ($them -join ' ')); themLines = $them.Count; meLines = $me
                     maxHelperFfmpegMB = [math]::Round(($samples | Measure-Object helperFfmpegMB -Maximum).Maximum); maxChromeMB = [math]::Round(($samples | Measure-Object chromeMB -Maximum).Maximum)
                     avgSysCpu = [math]::Round(($samples | Measure-Object sysCpu -Average).Average, 1); minFreeMB = [math]::Round(($samples | Measure-Object freeMB -Minimum).Minimum)
                     baseline = $base
@@ -134,6 +144,7 @@ try {
     }
 }
 finally {
+    if ($loadJob) { '' | Set-Content (Join-Path $env:TEMP 'meeting-load.stop'); Wait-Job $loadJob -Timeout 60 | Out-Null; Receive-Job $loadJob | Select-Object -Last 3 | Out-Host; Remove-Job $loadJob -Force }
     try { Reset-Meeting } catch { Write-Warning $_ }
     pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode fixed -OpenTranscript on -Restart | Select-Object -Last 1 | Out-Host
     Write-Host 'helper restored to fixed 15 s chunking (the V0.2 baseline)'
