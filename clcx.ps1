@@ -927,7 +927,9 @@ public class MeetingAssist
             // Run from the models folder so no path inside the filter needs a drive colon (ffmpeg would need it escaped).
             string modelDir = Path.GetDirectoryName(host.WhisperModel);
             string rel = Path.GetRelativePath(modelDir, srt).Replace('\\', '/');
-            string args = "-hide_banner -nostats -loglevel error -f f32le -ar " + AudioSource.Rate + " -ac 1 -i \"" + path + "\" -af \"whisper=model=" + Path.GetFileName(host.WhisperModel) + ":language=auto:queue=" + (host.MeetingChunkSec + 30) + ":format=srt:destination=" + rel + "\" -f null -";
+            // Model and meeting folder on different drives: the path keeps its "C:", which the filter graph must see escaped and quoted.
+            if (Path.IsPathRooted(rel)) rel = "'" + rel.Replace(":", "\\:") + "'";
+            string args = "-hide_banner -nostats -loglevel error -f f32le -ar " + AudioSource.Rate + " -ac 1 -i \"" + path + "\" -af \"whisper=model=" + Path.GetFileName(host.WhisperModel) + ":language=" + (host.Trial ? "en" : "auto") + ":queue=" + (host.MeetingChunkSec + 30) + ":format=srt:destination=" + rel + "\" -f null -";
             var sw = Stopwatch.StartNew();
             host.Run(host.FfmpegExe, args, null, null, modelDir);
             if (!File.Exists(srt)) return;

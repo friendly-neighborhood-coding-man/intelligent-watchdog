@@ -53,7 +53,9 @@ $companion = Join-Path $PSScriptRoot 'companion'
 
 if ($Restart) {
     Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object { $_.CommandLine -match 'clcx\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    Start-Sleep 1
+    Start-Sleep 3   # let Windows release the single-instance mutex
     Start-ScheduledTask 'clcx helper'
-    Write-Host 'Helper restarted.'
+    $log = Join-Path $dataDir 'clcx.log'; $n = (Get-Item $log).Length; $ok = $false
+    for ($i = 0; $i -lt 90 -and -not $ok; $i++) { Start-Sleep 1; $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite'); $fs.Seek($n, 'Begin') | Out-Null; $ok = [IO.StreamReader]::new($fs).ReadToEnd() -match 'Ready\.'; $fs.Dispose() }
+    Write-Host $(if ($ok) { 'Helper restarted.' } else { 'Helper did not report Ready within 90 s; check the log or run Start-ScheduledTask ''clcx helper'' again.' })
 }

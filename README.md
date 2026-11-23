@@ -1,26 +1,91 @@
-# clcx: Claude / Codex anywhere
+# Intelligent Watchdog
 
-Select text that starts with `cl` (Claude) or `cx` (Codex) in any app and press **Ctrl+Alt+C**.
-The selection is replaced with the answer. Your clipboard is restored afterwards.
+Two things live in this repository:
 
-## Meeting assist: Ctrl+Alt+M
+1. **clcx**, the original helper (`clcx.ps1`). Select text that starts with `cl` (Claude) or `cx` (Codex), press **Ctrl+Alt+C**, and the selection is replaced with the answer. **Ctrl+Alt+M** starts the original meeting assist. This is the default, and it is unchanged.
+2. **Meeting Supporter Trial V0.1**, an opt-in mode of the same helper. It listens, transcribes locally, notices when someone asks for a document (or, if you allow it, public information), shows a small result card, and otherwise stays silent. No summaries, no suggested replies, no screenshots. See [TRIAL_V0.1_REPORT.md](TRIAL_V0.1_REPORT.md) for what is verified and what is not.
 
-Press **Ctrl+Alt+M** to start (also in the tray menu), and press it again or click Stop to end. While it runs:
+| | clcx meeting assist (classic, default) | Meeting Supporter Trial V0.1 |
+|---|---|---|
+| Turned on by | nothing (default) | `pwsh -File trial.ps1 -Enable` |
+| Transcription | Groq Whisper (cloud) | local whisper.cpp in FFmpeg (`ggml-base.en.bin`); Groq only if you pick it explicitly; never a silent cloud fallback |
+| AI | Claude CLI: summary, suggested reply, Q&A, notes | Gemini Nano on device (Firebase AI Logic, `ONLY_ON_DEVICE`) classifies short lines into `NO_ACTION` / `LOCAL_FILE_SEARCH` / `WEB_SEARCH`; a deterministic policy decides |
+| Screenshots | every 60 s, read by Claude | none |
+| Popup | NOW / SAY / SO FAR + ask box | recording indicator, status, file and web cards, find box, Teleprompter, Cloud search tick box, Stop |
+| Output at stop | notes (summary, decisions, actions) + transcript | full transcript only, `.txt` and `.md`, in `Documents\Meeting notes` |
+| Web | Claude web search | off; per-meeting opt-in, Gemini + Google Search grounding, query only, cited |
 
-- It records system audio (the other people, labeled Them) and your default mic (Me). Every 30 seconds the audio goes to Groq's Whisper (`whisper-large-v3-turbo`, uses the `GROQ_API_KEY` user variable). Silent stretches are never sent.
-- About once a minute it takes a screenshot of the screen your active window is on.
-- A small always-on-top popup in the bottom-right corner shows NOW (what's being discussed), SAY (a reply you can use) and SO FAR (key points and action items). It refreshes about every 90 seconds. Claude (Sonnet 5.5, medium effort, with web search) does this on your subscription.
-- Click the box in the middle, type a question and press Enter. It's answered right away, using the meeting so far plus a web search when needed. **Suggest now** refreshes immediately, and **Copy reply** copies the SAY part.
-- The popup is hidden from screen sharing and from its own screenshots. It never steals focus from your meeting app.
-- When you stop, notes (summary, decisions, action items, open questions) plus the full transcript are saved to `Documents\Meeting notes` and opened. Audio and screenshots are deleted.
-- Use headphones if you can. On speakers the mic also hears the other side. Lines that just echo them are dropped, but some may slip through.
-- Settings (key, intervals, effort, `'local'` whisper.cpp instead of Groq) are in the Meeting assist block at the top of `clcx.ps1`.
+## clcx (original helper)
 
-## Running it
+- **Ctrl+Alt+C**: replace the selection with Claude's (`cl ...`) or Codex's (`cx ...`) answer. The clipboard is restored afterwards.
+- **Ctrl+Alt+M** (classic mode): records system audio (Them) and your mic (Me), transcribes every 30 s with Groq (`GROQ_API_KEY`), screenshots now and then, and keeps a small always-on-top popup with NOW / SAY / SO FAR, refreshed by Claude. At stop, notes plus the transcript go to `Documents\Meeting notes`. The popup is hidden from screen sharing and never steals focus.
+- Settings are at the top of `clcx.ps1`. `$WhisperModel` points at `D:\AI\models\whisper\ggml-base.en.bin` for `$Transcriber = 'local'`.
 
-- Runs hidden at login via the Task Scheduler task `clcx helper` (tray icon; right-click > Exit / Open log).
-  Set it up once with `pwsh -File D:\supporter\install-autostart.ps1` (this also removes the old `shell:startup` shortcut).
-- Start manually: `Start-ScheduledTask 'clcx helper'`, or `pwsh -File D:\supporter\clcx.ps1`. Only one copy ever runs.
+## Meeting Supporter Trial V0.1
+
+### Setup (once)
+
+```powershell
+# 1. Local Whisper model (about 142 MB). Check the SHA-256 against THIRD_PARTY_NOTICES.md.
+New-Item -ItemType Directory -Force D:\AI\models\whisper
+Invoke-WebRequest https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin -OutFile D:\AI\models\whisper\ggml-base.en.bin
+(Get-FileHash D:\AI\models\whisper\ggml-base.en.bin).Hash   # A03779C86DF3323075F5E796CB2CE5029F00EC8869EEE3FDFB897AFE36C6D002
+
+# 2. Companion (Chrome page served by the helper on localhost)
+cd D:\supporter\companion; npm ci; npm run build
+
+# 3. Firebase: put your web app's config in companion\firebase-config.local.json (gitignored).
+#    Optional for cloud search: add "recaptchaEnterpriseSiteKey": "..." and, for local development, "appCheckDebug": true.
+
+# 4. Synthetic demo documents, then turn the trial on and restart the helper
+pwsh -File D:\supporter\demo\make-demo-files.ps1
+pwsh -File D:\supporter\trial.ps1 -Enable -Folder D:\supporter\demo-files -ChromeProfile D:\AI\chrome-companion -Restart
+pwsh -File D:\supporter\trial.ps1 -Status
+```
+
+`trial.ps1` keeps its settings in `%LOCALAPPDATA%\clcx\trial.json` (never in Git): transcriber (`local`, `synthetic`, `groq`), model path, chunk length (15 s), folders to index, port (47613), Chrome profile.
+
+Gemini Nano needs about 20 GB free on the drive that holds the Chrome profile, which is why the companion gets its own profile on D:.
+
+**Only index folders you choose.** Drive roots, Windows, Program Files and AppData are refused. The index stores names, paths, sizes and dates, never contents, in `%LOCALAPPDATA%\clcx\trial\file-index.json`.
+
+### Using it
+
+1. Press **Ctrl+Alt+M**. The trial popup appears in the bottom-right corner with a red **REC** timer and a pairing code.
+2. Click **Companion** (or tray menu > Open Meeting Supporter companion). Chrome opens `http://localhost:47613/` in the companion profile. Type the 6-digit code and click **Pair and start on-device model**. That click is the user gesture Chrome needs; the first time it downloads Gemini Nano. Leave the tab open in the background.
+3. Talk. When someone says "Could you pull up the Q3 budget report?", a **FILE** card shows the best match within about one transcription chunk (15 s). Click the name to open it, or **folder** to show it in Explorer. Nothing opens or gets shared by itself.
+4. Optional: tick **Cloud search** for this meeting. Only then can a clear request for public information ("Can we find the latest IEA electricity forecast?") run one grounded Gemini search with just the short query. The full answer, sources and Google Search suggestions are in the companion tab; a **WEB** card in the popup shows the first source.
+5. **Teleprompter** opens a script page that follows your speech on device (Chrome's on-device speech recognition; it refuses to use cloud recognition). Click a word or use the arrow keys to jump.
+6. Press **Ctrl+Alt+M** or **Stop**. The complete transcript is saved as `Meeting <date> transcript.txt` and `.md` in `Documents\Meeting notes` and opened. It is written line by line during the meeting, so it survives crashes and failing services.
+
+If the companion is closed or Gemini Nano is unavailable, the popup says so and the helper uses a deterministic rules classifier instead. Its cards are labelled **rules fallback**, never on-device.
+
+### Rollback
+
+```powershell
+pwsh -File D:\supporter\trial.ps1 -Disable -Restart
+```
+
+Everything returns to the classic helper. You can also delete `%LOCALAPPDATA%\clcx\trial.json`.
+
+### Tests
+
+```powershell
+pwsh -NoProfile -File tests\trial-core.tests.ps1     # index, policy, fallback, transcript, bridge
+pwsh -NoProfile -File tests\build.tests.ps1          # helper + trial C# compile together
+cd companion; npm test; cd ..                        # aligner, intent parsing/schema, grounding
+pwsh -NoProfile -File tests\browser.e2e.ps1          # real Chrome: companion page, ON_DEVICE_UNAVAILABLE, teleprompter
+pwsh -NoProfile -File tests\whisper-bench.ps1        # local Whisper speed/accuracy on synthetic speech
+pwsh -NoProfile -File tests\trial-e2e.ps1            # running helper, synthetic transcriber: Ctrl+Alt+M to transcript
+pwsh -NoProfile -File tests\live-local-asr.ps1       # running helper, local transcriber: plays speech aloud for about 1 min
+pwsh -NoProfile -File tests\e2e.ps1 -Text 'cl Reply with exactly the word: mango'   # Ctrl+Alt+C (calls Claude)
+```
+
+## Running the helper
+
+- Runs hidden at login via the Task Scheduler task `clcx helper` (tray icon; right-click > Exit / Open log). Set it up once with `pwsh -File D:\supporter\install-autostart.ps1`.
+- Start manually: `Start-ScheduledTask 'clcx helper'`, or `pwsh -File D:\supporter\clcx.ps1`. Only one copy ever runs. `trial.ps1 -Restart` restarts it.
 - Stop launching at login: `Unregister-ScheduledTask -TaskName 'clcx helper' -Confirm:$false`.
-- Settings (hotkey letter, Codex model, timeout) are at the top of `clcx.ps1`; restart the helper after editing.
-- Log: `%LOCALAPPDATA%\clcx\clcx.log`
+- Log: `%LOCALAPPDATA%\clcx\clcx.log`. Meeting text is not logged in Trial mode unless `logPrivateText` is set in `trial.json`.
+
+Third-party code and licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -92,7 +92,14 @@ async function start() {
     });
     await status('initializing');
     const t0 = performance.now();
-    await state.model.initializeDeviceModel((p) => { setBadge('ondevice', 'downloading ' + Math.round(p * 100) + '%', 'warn'); status('downloading', Math.round(p * 100) + '%'); });
+    let lastPct = -1;
+    await state.model.initializeDeviceModel((p) => {
+      const pct = Math.round(p * 100);
+      if (pct === lastPct) return;   // Chrome reports progress many times per percent
+      lastPct = pct;
+      setBadge('ondevice', 'downloading ' + pct + '%', 'warn');
+      if (pct % 5 === 0) status('downloading', pct + '%');
+    });
     let a = await refreshAvailability();
     while (a === 'downloadable' || a === 'downloading') { await new Promise((r) => setTimeout(r, 2000)); a = await refreshAvailability(); }
     if (a !== 'available') throw new Error('model availability after init: ' + a);

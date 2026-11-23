@@ -1001,8 +1001,9 @@ namespace Watchdog
                 string st = Str(body, "classifier", 40), det = Str(body, "detail", 300);
                 long ms = body.TryGetProperty("initMs", out var im) && im.ValueKind == JsonValueKind.Number ? im.GetInt64() : -1;
                 if (Array.IndexOf(new[] { "on_device_ready", "ON_DEVICE_UNAVAILABLE", "downloading", "initializing", "not_initialized" }, st) < 0) return Err(400, "state");
+                bool same = st == ClassifierState && st != "ON_DEVICE_UNAVAILABLE";
                 ClassifierState = st;
-                Log("companion: classifier " + st + (ms >= 0 ? " (init " + ms + " ms)" : "") + (det.Length > 0 ? ": " + det : ""));
+                if (!same || ms >= 0) Log("companion: classifier " + st + (ms >= 0 ? " (init " + ms + " ms)" : "") + (det.Length > 0 ? ": " + det : ""));
                 if (OnStatus != null) OnStatus(st, det, ms);
                 return Json(200, new { ok = true });
             }
