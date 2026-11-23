@@ -7,6 +7,11 @@ import { intentSchema, toJsonSchema, SYSTEM_PROMPT, buildPrompt, parseIntent, on
 import { renderWeb, runWebSearch, ensureAppCheck } from './web.js';
 import { needsOnDeviceInference } from './preflight.js';
 
+// V0.2 preflight is on in every normal build. Benchmarks build a V0.1-equivalent bundle with
+// --define:__WD_PREFLIGHT__=false (tests/benchmark.ps1); the loaded variant is reported in diag().
+// eslint-disable-next-line no-undef
+const PREFLIGHT = typeof __WD_PREFLIGHT__ === 'undefined' ? true : __WD_PREFLIGHT__;
+
 const $ = (id) => document.getElementById(id);
 const state = { token: null, after: 0, model: null, ai: null, app: null, running: false, stats: [], initMs: -1, cloudEnabled: false, config: null, preflightSkipped: 0,
   // Startup diagnostics: which stage is running, how long each took, and how it failed. No tokens or meeting text.
@@ -200,7 +205,7 @@ async function runLoop(onDevice) {
       // Existing Windows policy requires an explicit request cue before any action.
       // For lines without even a possible cue, a Nano call cannot yield an allowed
       // action. Process them as deterministic NO_ACTION without local model inference.
-      if (!needsOnDeviceInference(ev.text)) {
+      if (PREFLIGHT && !needsOnDeviceInference(ev.text)) {
         try {
           await api('/api/classification', {
             eventId: ev.id, source: 'rules_fallback', latencyMs: 0,
@@ -248,5 +253,5 @@ window.addEventListener('DOMContentLoaded', async () => {
   try { await api('/api/health'); setBadge('bridge', 'not paired', 'warn'); } catch { setBadge('bridge', 'helper unreachable', 'bad'); }
   await refreshAvailability();
   setPhase('idle');
-  window.__companion = { state, classify, availability, diag: () => ({ phase: state.phase, stage: state.stage, stages: state.stages, failure: state.failure, paired: !!state.token }) };   // tests + DevTools; never the token
+  window.__companion = { state, classify, availability, diag: () => ({ preflight: PREFLIGHT, phase: state.phase, stage: state.stage, stages: state.stages, failure: state.failure, paired: !!state.token }) };   // tests + DevTools; never the token
 });

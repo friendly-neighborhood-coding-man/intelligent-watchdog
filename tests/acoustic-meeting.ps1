@@ -7,11 +7,12 @@
 # pairing + on_device_ready AND the helper saw on_device_ready; otherwise the run aborts with the failing stage.
 # Needs: trial.ps1 -Enable -Transcriber local -ChromeProfile D:\AI\chrome-companion; helper running (restarted
 # after the latest update); Gemini Nano and the Chrome speech model installed in that profile.
-param([switch]$NoTeleprompter)
+param([switch]$NoTeleprompter, [string]$WorkDir, [switch]$ReuseTts)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_helper.ps1')
 $root = Split-Path $PSScriptRoot -Parent
-$work = Join-Path $PSScriptRoot '.work\acoustic'; New-Item -ItemType Directory -Force $work | Out-Null
+$work = if ($WorkDir) { $WorkDir } else { Join-Path $PSScriptRoot '.work\acoustic' }; New-Item -ItemType Directory -Force $work | Out-Null
+$ttsDir = Join-Path $PSScriptRoot '.work\acoustic'; New-Item -ItemType Directory -Force $ttsDir | Out-Null
 Remove-Item "$work\companion.*", "$work\resources.csv" -ErrorAction SilentlyContinue
 $runMark = Get-LogMark
 $job = $null; $sampler = $null
@@ -24,9 +25,13 @@ try {
 
     # 1. Speech: the fixture's lines as TTS; utterance timing from the WAV itself.
     $lines = Get-Content (Join-Path $root 'tests\fixtures\synthetic-meeting.txt') | Where-Object { $_ -match '^\[\d+:\d\d\]' } | ForEach-Object { $_ -replace '^\[\d+:\d\d\]\s*(Me|Them):\s*', '' }
-    Set-Content "$work\meeting-lines.txt" $lines
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'make-tts.ps1') -In "$work\meeting-lines.txt" -Out "$work\meeting" -GapMs 1200 | Out-Host
-    $segs = node (Join-Path $root 'companion\test\wav-segments.mjs') "$work\meeting.wav" $lines.Count | ConvertFrom-Json
+    # Identical input for every benchmark trial: the WAV is generated once and reused with -ReuseTts.
+    if (-not ($ReuseTts -and (Test-Path "$ttsDir\meeting.wav"))) {
+        Set-Content "$ttsDir\meeting-lines.txt" $lines
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'make-tts.ps1') -In "$ttsDir\meeting-lines.txt" -Out "$ttsDir\meeting" -GapMs 1200 | Out-Host
+    }
+    $wavHash = (Get-FileHash "$ttsDir\meeting.wav").Hash.Substring(0, 12)
+    $segs = node (Join-Path $root 'companion\test\wav-segments.mjs') "$ttsDir\meeting.wav" $lines.Count | ConvertFrom-Json
     if ($segs.Count -ne $lines.Count) { throw "HARNESS: $($segs.Count) speech segments for $($lines.Count) lines in the TTS audio" }
 
     # 2. Pairing code (popup of a short setup meeting), then the companion. A companion from an earlier run must
@@ -76,7 +81,7 @@ try {
     $m = Start-Meeting
     if ((Get-HelperState).onDeviceReady -ne $true) { throw 'HARNESS: on-device readiness was lost before the meeting started.' }
     Start-Sleep 2
-    $p = New-Object Media.SoundPlayer "$work\meeting.wav"; $p.Load(); $playStart = [DateTimeOffset]::Now; $p.PlaySync()
+    $p = New-Object Media.SoundPlayer "$ttsDir\meeting.wav"; $p.Load(); $playStart = [DateTimeOffset]::Now; $p.PlaySync()
     Start-Sleep 25
     Stop-Meeting
     '' | Set-Content "$work\companion.done"
@@ -107,6 +112,19 @@ try {
         "{0,-14} idle avg {1,8:N1}   active avg {2,8:N1}   active max {3,8:N1}   (samples {4}/{5})" -f $col, ($idle | Measure-Object -Average).Average, ($act | Measure-Object -Average).Average, ($act | Measure-Object -Maximum).Maximum, @($idle).Count, @($act).Count
     }
     $res | ConvertTo-Json | Set-Content "$work\card-latency.json"
+    # Machine-readable summary for tests\benchmark.ps1.
+    $ready = Get-Content "$work\companion.ready" -Raw | ConvertFrom-Json
+    $nanoMs = @([regex]::Matches(($cj.log -join "`n"), ' in (\d+) ms -> ') | ForEach-Object { [int]$_.Groups[1].Value })
+    $whisper = @([regex]::Matches($new, 'whisper (Them|Me) \d+s, (\d+) segments \((\d+) ms\)') | ForEach-Object { [pscustomobject]@{ who = $_.Groups[1].Value; segments = [int]$_.Groups[2].Value; ms = [int]$_.Groups[3].Value } })
+    $num = { param($col, $from) @($csv | Where-Object { [double]$_.sec -ge $from } | ForEach-Object { [double]$_.$col }) }
+    [ordered]@{
+        wav = $wavHash; preflight = $ready.diag.preflight; coldStartMs = ($ready.diag.stages | Where-Object stage -eq 'warm-up').ms
+        cards = $res; nanoCallsMs = $nanoMs
+        nanoSkips = @($cj.log | Where-Object { $_ -match 'local preflight' }).Count
+        nanoTimeouts = @($cj.log | Where-Object { $_ -match 'timed out' }).Count
+        whisperChunks = $whisper; externalHosts = $cj.externalHosts
+        active = [ordered]@{ systemCpuAvg = (& $num 'systemCpuPct' 12 | Measure-Object -Average).Average; availMinMB = (& $num 'availMB' 12 | Measure-Object -Minimum).Minimum; chromeMaxMB = (& $num 'chromeMB' 12 | Measure-Object -Maximum).Maximum; chromeCpuAvg = (& $num 'chromeCpuPct' 12 | Measure-Object -Average).Average }
+    } | ConvertTo-Json -Depth 5 | Set-Content "$work\results.json"
 }
 finally {
     # Leave the machine as we found it, whatever happened above.

@@ -1015,7 +1015,7 @@ public class MeetingAssist
                 segs.Add(Tuple.Create(startSec + sec, who + ": " + t));
                 count++;
             }
-            host.Log("  whisper " + who + " " + (int)sw.Elapsed.TotalSeconds + "s, " + count + " segments");
+            host.Log("  whisper " + who + " " + (int)sw.Elapsed.TotalSeconds + "s, " + count + " segments (" + sw.ElapsedMilliseconds + " ms)");
             try { File.Delete(srt); } catch {}
         }
         catch (Exception ex) { host.Log("  whisper " + who + " failed: " + ex.Message); }
