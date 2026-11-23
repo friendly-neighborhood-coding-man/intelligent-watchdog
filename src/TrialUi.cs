@@ -1,0 +1,180 @@
+// Meeting Supporter Trial V0.1: the quiet meeting popup. Never takes focus, hidden from screen sharing.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace Watchdog
+{
+    public class TrialPanel : Form
+    {
+        [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+
+        public event Action StopRequested, CompanionRequested, TeleprompterRequested;
+        public event Action<bool> CloudToggled;
+        public event Action<string> FindRequested;
+        public Func<string, bool> CanOpen = p => false;   // only files the index knows and that still exist
+
+        Label status, live, rec;
+        FlowLayoutPanel cards;
+        TextBox find;
+        CheckBox cloud;
+        bool closingForReal;
+        string asr = "", classifier = "companion offline", note = "";
+        public int MaxCards = 4;
+
+        public TrialPanel(string asrName)
+        {
+            asr = asrName;
+            Text = "Meeting Supporter (trial)";
+            FormBorderStyle = FormBorderStyle.SizableToolWindow;
+            TopMost = true; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
+            Font = new Font("Segoe UI", 9f);
+            Size = new Size(370, 300);
+            MinimumSize = new Size(280, 200);
+            var wa = Screen.PrimaryScreen.WorkingArea;
+            Location = new Point(wa.Right - Width - 10, wa.Bottom - Height - 10);
+
+            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(4) };
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var top = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
+            rec = new Label { AutoSize = true, ForeColor = Color.Firebrick, Text = "● REC 0:00", Font = new Font("Segoe UI", 9f, FontStyle.Bold), Margin = new Padding(2, 2, 6, 2) };
+            status = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(2) };
+            top.Controls.AddRange(new Control[] { rec, status });
+
+            live = new Label { AutoSize = false, Dock = DockStyle.Fill, Height = 34, ForeColor = Color.Gray, Font = new Font("Segoe UI", 8f), AutoEllipsis = true, Text = "Listening. Results show up here only when you ask for something." };
+            cards = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = new Padding(0) };
+            cards.Resize += (s, e) => { foreach (Control c in cards.Controls) c.Width = cards.ClientSize.Width - 6; };
+
+            find = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Find a file, then Enter" };
+            find.MouseDown += (s, e) => { SetForegroundWindow(Handle); find.Focus(); };
+            find.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter && find.Text.Trim().Length > 0) { e.SuppressKeyPress = true; var q = find.Text.Trim(); find.Text = ""; if (FindRequested != null) FindRequested(q); }
+                if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; find.Text = ""; }
+            };
+
+            var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0) };
+            var comp = new Button { Text = "Companion", AutoSize = true };
+            var tele = new Button { Text = "Teleprompter", AutoSize = true };
+            cloud = new CheckBox { Text = "Cloud search", AutoSize = true, Checked = false, Margin = new Padding(6, 7, 3, 3) };
+            var stop = new Button { Text = "Stop", AutoSize = true, ForeColor = Color.Firebrick };
+            comp.Click += (s, e) => { if (CompanionRequested != null) CompanionRequested(); };
+            tele.Click += (s, e) => { if (TeleprompterRequested != null) TeleprompterRequested(); };
+            cloud.CheckedChanged += (s, e) => { if (CloudToggled != null) CloudToggled(cloud.Checked); Render(); };
+            stop.Click += (s, e) => { if (StopRequested != null) StopRequested(); };
+            buttons.Controls.AddRange(new Control[] { comp, tele, cloud, stop });
+
+            grid.Controls.Add(top, 0, 0);
+            grid.Controls.Add(live, 0, 1);
+            grid.Controls.Add(cards, 0, 2);
+            grid.Controls.Add(find, 0, 3);
+            grid.Controls.Add(buttons, 0, 4);
+            Controls.Add(grid);
+            FormClosing += (s, e) => { if (!closingForReal && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; if (StopRequested != null) StopRequested(); } };
+            Render();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000; return cp; } } // WS_EX_NOACTIVATE
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); try { SetWindowDisplayAffinity(Handle, 0x11); } catch { } }
+        public new void Close() { closingForReal = true; base.Close(); }
+
+        public bool CloudOn { get { return cloud.Checked; } }
+
+        void Render() { status.Text = "ASR " + asr + "   " + classifier + "   cloud " + (cloud.Checked ? "ON" : "off") + (note.Length > 0 ? "   " + note : ""); }
+        public void SetElapsed(string elapsed, bool stopping) { rec.Text = stopping ? "■ saving..." : "● REC " + elapsed; rec.ForeColor = stopping ? Color.DimGray : Color.Firebrick; }
+        public void SetClassifier(string s) { classifier = s; Render(); }
+        public void SetNote(string s) { note = s ?? ""; Render(); }
+        public void SetLive(string s) { live.Text = s; }
+
+        Panel Card(string tag, Color tagColor)
+        {
+            var p = new Panel { Width = cards.ClientSize.Width - 6, Height = 58, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(1, 1, 1, 3), BackColor = SystemColors.Window };
+            var t = new Label { Text = tag, AutoSize = true, ForeColor = tagColor, Font = new Font("Segoe UI", 7f, FontStyle.Bold), Location = new Point(4, 3) };
+            var x = new Label { Text = "×", AutoSize = true, ForeColor = Color.Gray, Cursor = Cursors.Hand, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            x.Location = new Point(p.Width - 18, 1);
+            x.Click += (s, e) => { cards.Controls.Remove(p); p.Dispose(); };
+            p.Controls.Add(t); p.Controls.Add(x);
+            cards.Controls.Add(p);
+            cards.Controls.SetChildIndex(p, 0);
+            while (cards.Controls.Count > MaxCards) { var old = cards.Controls[cards.Controls.Count - 1]; cards.Controls.Remove(old); old.Dispose(); }
+            return p;
+        }
+
+        // A local file result. Opens only when clicked.
+        public void AddFiles(string query, List<FileHit> hits, string source)
+        {
+            string src = source == "on_device" ? "on-device" : source == "rules_fallback" ? "rules fallback" : "you asked";
+            if (hits.Count == 0)
+            {
+                var e = Card("FILE  ·  " + src, Color.DimGray);
+                e.Height = 36;
+                e.Controls.Add(new Label { Text = "No indexed file matches \"" + query + "\".", AutoSize = true, ForeColor = Color.DimGray, Location = new Point(4, 17) });
+                return;
+            }
+            var best = hits[0].File;
+            var p = Card("FILE  ·  " + src + "  ·  \"" + Trunc(query, 40) + "\"", Color.SteelBlue);
+            var link = new LinkLabel { Text = Trunc(best.Name, 46), AutoSize = true, Location = new Point(4, 17), Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            link.LinkClicked += (s, e) => Open(best.Path, false);
+            var path = new Label { Text = Trunc(Path.GetDirectoryName(best.Path), 60) + "   " + best.Modified.ToString("ddd MMM d"), AutoSize = true, ForeColor = Color.Gray, Font = new Font("Segoe UI", 7.5f), Location = new Point(4, 37) };
+            var folder = new LinkLabel { Text = "folder", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            folder.Location = new Point(p.Width - 46, 19);
+            folder.LinkClicked += (s, e) => Open(best.Path, true);
+            p.Controls.AddRange(new Control[] { link, path, folder });
+            if (hits.Count > 1)
+            {
+                var more = new LinkLabel { Text = "+" + (hits.Count - 1) + " more", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+                more.Location = new Point(p.Width - 62, 37);
+                var tip = new ToolTip();
+                var names = new List<string>(); for (int i = 1; i < hits.Count; i++) names.Add(hits[i].File.Name);
+                tip.SetToolTip(more, string.Join("\n", names));
+                more.LinkClicked += (s, e) => { var m = new ContextMenuStrip(); for (int i = 1; i < hits.Count; i++) { var f = hits[i].File; m.Items.Add(f.Name, null, (a, b) => Open(f.Path, false)); } m.Show(more, new Point(0, more.Height)); };
+                p.Controls.Add(more);
+            }
+        }
+
+        // A cited web result. Full answer and Google Search suggestions are shown in the companion page.
+        public void AddWeb(string query, string answer, string title, string url, bool grounded, int sourceCount)
+        {
+            var p = Card("WEB  ·  cloud (Gemini + Google Search)  ·  " + (grounded ? sourceCount + " source" + (sourceCount == 1 ? "" : "s") : "NOT verified"), grounded ? Color.DarkGreen : Color.DarkOrange);
+            p.Height = 74;
+            p.Controls.Add(new Label { Text = Trunc(answer, 150), AutoSize = false, Width = p.Width - 10, Height = 30, Location = new Point(4, 16), Font = new Font("Segoe UI", 8f) });
+            if (!string.IsNullOrEmpty(url) && (url.StartsWith("https://") || url.StartsWith("http://")))
+            {
+                var link = new LinkLabel { Text = Trunc(string.IsNullOrEmpty(title) ? url : title, 52), AutoSize = true, Location = new Point(4, 50), Font = new Font("Segoe UI", 8f) };
+                link.LinkClicked += (s, e) => { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } };
+                p.Controls.Add(link);
+            }
+        }
+
+        public void AddHint(string text)
+        {
+            var p = Card("NOTE", Color.DimGray);
+            p.Height = 36;
+            p.Controls.Add(new Label { Text = Trunc(text, 70), AutoSize = true, ForeColor = Color.DimGray, Location = new Point(4, 17) });
+        }
+
+        void Open(string path, bool folder)
+        {
+            if (!CanOpen(path)) { AddHint("That file moved or is gone. Try Find again."); return; }
+            try
+            {
+                if (folder) Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true });
+                else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
+            catch (Exception ex) { AddHint("Could not open: " + ex.Message); }
+        }
+
+        static string Trunc(string s, int n) { s = s ?? ""; return s.Length <= n ? s : s.Substring(0, n - 1) + "…"; }
+    }
+}

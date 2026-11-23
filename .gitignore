@@ -16,3 +16,16 @@ transcript.txt
 # Build and runtime leftovers
 *.dll
 *.log
+
+# Firebase local configuration
+companion/firebase-config.local.json
+
+# Firebase App Check debug credentials
+**/.env.local
+
+# Companion build output and dependencies
+companion/node_modules/
+companion/dist/
+
+# Test scratch output
+tests/.work/

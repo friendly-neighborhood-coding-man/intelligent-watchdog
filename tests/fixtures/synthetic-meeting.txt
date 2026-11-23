@@ -1,0 +1,18 @@
+# Synthetic English meeting for reproducible Trial V0.1 demos and tests. Fictional; no real people or data.
+# Format: [m:ss] Me|Them: text     (Me = local microphone, Them = system audio)
+[0:02] Them: Good morning, everyone.
+[0:06] Me: Morning. Thanks for joining on short notice.
+[0:11] Them: Let's review last quarter's performance.
+[0:17] Me: Sure. Revenue came in a little above plan, and costs were flat.
+[0:24] Them: The report was really well received by the board.
+[0:31] Them: Could you pull up the Q3 budget report?
+[0:38] Me: Give me a second, I'm looking for it.
+[0:46] Them: Thanks. While you do that, where did I save the presentation from Friday?
+[0:55] Me: I think it's in the shared decks folder.
+[1:03] Them: Can we find the latest IEA electricity forecast?
+[1:10] Me: Good idea, that would help with the energy cost line.
+[1:18] Them: Thank you, let's move to the next slide.
+[1:25] Me: This slide shows the hiring plan for next year.
+[1:33] Them: Could you pull up the Q3 budget report again?
+[1:40] Me: It's on screen now.
+[1:47] Them: Great. Let's wrap up and follow up by email.

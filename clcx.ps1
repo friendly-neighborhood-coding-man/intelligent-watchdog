@@ -26,6 +26,16 @@ $Instruction = 'You are invoked from a text box in another app. Reply with only 
 
 $ErrorActionPreference = 'Stop'
 $dataDir = Join-Path $env:LOCALAPPDATA 'clcx'
+
+# ---- Meeting Supporter Trial V0.1 ----
+# Off unless %LOCALAPPDATA%\clcx\trial.json says "enabled": true (manage it with trial.ps1).
+# Without that file everything above behaves exactly as before; trial.ps1 -Disable is the rollback.
+$TrialConfigPath = Join-Path $dataDir 'trial.json'
+$Trial = $null
+if (Test-Path $TrialConfigPath) {
+    try { $Trial = Get-Content $TrialConfigPath -Raw | ConvertFrom-Json } catch { $Trial = $null }
+    if ($Trial -and -not $Trial.enabled) { $Trial = $null }
+}
 $workDir = Join-Path $dataDir 'work'
 New-Item -ItemType Directory -Force $workDir | Out-Null
 
@@ -73,11 +83,22 @@ public class ClcxHelper : NativeWindow, IDisposable
     NotifyIcon tray;
     volatile bool busy;
 
+    // ---- Meeting Supporter Trial V0.1 (all null/false in classic mode) ----
+    public bool Trial;
+    public Watchdog.FileIndex Files;
+    public Watchdog.CompanionBridge Bridge;
+    public Watchdog.IntentPolicy Policy = new Watchdog.IntentPolicy();
+    public string SyntheticFixture;
+    public double SyntheticSpeed = 1.0;
+    public bool LogPrivateText;
+    SynchronizationContext uiCtx;
+    ContextMenuStrip menu;
+
     public ClcxHelper()
     {
         CreateHandle(new CreateParams());
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "clcx: ready", Visible = true };
-        var menu = new ContextMenuStrip();
+        menu = new ContextMenuStrip();
         menu.Items.Add("Start/stop meeting assist", null, (s, e) => ToggleMeeting());
         menu.Items.Add("Open meeting notes folder", null, (s, e) => { try { Directory.CreateDirectory(MeetingNotesDir); Process.Start(new ProcessStartInfo(MeetingNotesDir) { UseShellExecute = true }); } catch {} });
         menu.Items.Add("Open log", null, (s, e) => { try { Process.Start(new ProcessStartInfo(LogPath) { UseShellExecute = true }); } catch {} });
@@ -89,9 +110,100 @@ public class ClcxHelper : NativeWindow, IDisposable
     public bool Register() { return RegisterHotKey(Handle, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, HotkeyVk); }
     public bool RegisterMeeting() { return RegisterHotKey(Handle, MEETING_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, MeetingVk); }
 
+    // Called once from clcx.ps1 when trial.json enables the trial. Classic mode never calls it.
+    public void StartTrial(string[] roots, string indexPath, int port, string companionDir)
+    {
+        Trial = true;
+        uiCtx = SynchronizationContext.Current;
+        menu.Items[0].Text = "Start/stop Meeting Supporter (trial)";
+        menu.Items.Insert(1, new ToolStripMenuItem("Open Meeting Supporter companion", null, (s, e) => OpenCompanion()));
+        menu.Items.Insert(2, new ToolStripMenuItem("Open teleprompter", null, (s, e) => OpenTeleprompter()));
+        menu.Items.Insert(3, new ToolStripMenuItem("Rebuild file index", null, (s, e) => Task.Run(() => { if (Files != null) Files.Reconcile(); })));
+        Files = new Watchdog.FileIndex(indexPath, roots) { Log = Log };
+        if (Files.Roots.Count == 0) Log("trial: no valid folders to index; set indexFolders with trial.ps1 -Folder");
+        Task.Run(() => { try { Files.Start(true); } catch (Exception ex) { Log("trial: file index failed: " + ex.Message); } });
+        Bridge = new Watchdog.CompanionBridge(port, companionDir) { Log = Log, LogPrivateText = LogPrivateText };
+        Bridge.CloudEnabled = () => meeting != null && meeting.CloudOn;
+        Bridge.MeetingActive = () => meeting != null;
+        Bridge.OnClassification = OnClassification;
+        Bridge.OnStatus = (st, det, ms) => { var m = meeting; if (m != null) uiCtx.Post(_ => m.ClassifierChanged(), null); };
+        Bridge.OnWebResult = OnWebResult;
+        try { Bridge.Start(); } catch (Exception ex) { Log("trial: companion bridge failed to start on port " + port + ": " + ex.Message); Bridge = null; }
+    }
+
+    public void OpenCompanion()
+    {
+        if (Bridge == null) { Notify("The companion bridge is not running; see the log.", ToolTipIcon.Error); return; }
+        try { Process.Start(new ProcessStartInfo(Bridge.Url) { UseShellExecute = true }); } catch {}
+        if (!Bridge.Connected) Notify("Companion pairing code: " + Bridge.PairCode + "  (type it in the page, then click Start)");
+        if (meeting != null) meeting.ShowPairCode();
+    }
+
+    public void OpenTeleprompter()
+    {
+        if (Bridge == null) { Notify("The companion bridge is not running; see the log.", ToolTipIcon.Error); return; }
+        try { Process.Start(new ProcessStartInfo(Bridge.Url + "teleprompter.html") { UseShellExecute = true }); } catch {}
+    }
+
+    public string ClassifierLabel()
+    {
+        if (Bridge == null) return "classifier off";
+        if (!Bridge.Paired || !Bridge.Connected) return "companion offline";
+        switch (Bridge.ClassifierState)
+        {
+            case "on_device_ready": return "on-device ready";
+            case "ON_DEVICE_UNAVAILABLE": return "on-device UNAVAILABLE";
+            case "downloading": return "model downloading";
+            default: return "companion: " + Bridge.ClassifierState;
+        }
+    }
+
+    // Pool thread. The classifier only proposes; the deterministic policy decides; the file index answers.
+    Watchdog.Decision OnClassification(Watchdog.Intent intent, Watchdog.BridgeEvent ev)
+    {
+        var m = meeting;
+        if (m == null) return new Watchdog.Decision { Reason = "no_meeting" };
+        Policy.CloudEnabled = m.CloudOn;
+        var d = Policy.Evaluate(intent, ev.Text, DateTime.Now);
+        if (d.Allowed && d.Action == Watchdog.Actions.File)
+        {
+            var sw = Stopwatch.StartNew();
+            var hits = Files != null ? Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
+            Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits");
+            uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null);
+        }
+        else if (!d.Allowed && d.Reason == "cloud_disabled")
+            uiCtx.Post(_ => m.ShowNote("Web lookup possible; turn on Cloud search to allow it."), null);
+        return d;
+    }
+
+    void OnWebResult(System.Text.Json.JsonElement b)
+    {
+        var m = meeting;
+        if (m == null || !m.CloudOn) return;
+        Func<string, int, string> str = (k, n) => { System.Text.Json.JsonElement v; return b.TryGetProperty(k, out v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? Watchdog.TextNorm.Clean(v.GetString(), n) : ""; };
+        string title = "", url = ""; int count = 0;
+        System.Text.Json.JsonElement src;
+        if (b.TryGetProperty("sources", out src) && src.ValueKind == System.Text.Json.JsonValueKind.Array)
+            foreach (var s in src.EnumerateArray())
+            {
+                if (s.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                System.Text.Json.JsonElement t, u;
+                string uu = s.TryGetProperty("uri", out u) && u.ValueKind == System.Text.Json.JsonValueKind.String ? u.GetString() : "";
+                if (!uu.StartsWith("https://")) continue;
+                if (count == 0) { url = uu; title = s.TryGetProperty("title", out t) && t.ValueKind == System.Text.Json.JsonValueKind.String ? Watchdog.TextNorm.Clean(t.GetString(), 120) : ""; }
+                count++;
+            }
+        bool grounded = b.TryGetProperty("grounded", out var g) && g.ValueKind == System.Text.Json.JsonValueKind.True && count > 0;
+        string q = str("query", 80), ans = str("answer", 600);
+        Log("  web result: grounded=" + grounded + ", sources=" + count);
+        uiCtx.Post(_ => m.ShowWeb(q, ans, title, url, grounded, count), null);
+    }
+
     public void ToggleMeeting()
     {
         if (meeting != null) { meeting.Stop(); return; }
+        if (Trial) { StartTrialMeeting(); return; }
         if (string.IsNullOrEmpty(ClaudeExe)) { Notify("Meeting assist needs the claude CLI on PATH.", ToolTipIcon.Error); return; }
         if (Transcriber == "groq")
         {
@@ -110,6 +222,35 @@ public class ClcxHelper : NativeWindow, IDisposable
             tray.Text = "clcx: meeting assist on";
         }
         catch (Exception ex) { meeting = null; Notify("Meeting assist failed to start: " + ex.Message, ToolTipIcon.Error); }
+    }
+
+    // Trial: no Claude, no screenshots, no summary. Audio never goes to the cloud unless "groq" was chosen explicitly.
+    void StartTrialMeeting()
+    {
+        if (Transcriber == "local")
+        {
+            if (string.IsNullOrEmpty(FfmpegExe)) { Notify("Local transcription unavailable: ffmpeg is not on PATH. Trial mode does not fall back to cloud transcription.", ToolTipIcon.Error); return; }
+            if (!File.Exists(WhisperModel)) { Notify("Local transcription unavailable: Whisper model not found at " + WhisperModel + ". Trial mode does not fall back to cloud transcription. Run trial.ps1 -Status.", ToolTipIcon.Error); return; }
+        }
+        else if (Transcriber == "groq")
+        {
+            if (string.IsNullOrEmpty(GroqKey)) { Notify("Groq was selected explicitly but GROQ_API_KEY is not set.", ToolTipIcon.Error); return; }
+        }
+        else if (Transcriber == "synthetic")
+        {
+            if (string.IsNullOrEmpty(SyntheticFixture) || !File.Exists(SyntheticFixture)) { Notify("Synthetic transcriber selected but the fixture is missing: " + SyntheticFixture, ToolTipIcon.Error); return; }
+        }
+        else { Notify("Unknown transcriber '" + Transcriber + "' in trial.json.", ToolTipIcon.Error); return; }
+        try
+        {
+            Policy.Reset();
+            if (Bridge != null) Bridge.ClearQueue();
+            meeting = new MeetingAssist(this);
+            meeting.Finished = () => { meeting = null; tray.Text = "clcx: ready"; };
+            meeting.Start();
+            tray.Text = "clcx: Meeting Supporter on";
+        }
+        catch (Exception ex) { meeting = null; Notify("Meeting Supporter failed to start: " + ex.Message, ToolTipIcon.Error); }
     }
 
     public void Notify(string msg, ToolTipIcon icon = ToolTipIcon.Info)
@@ -316,6 +457,8 @@ public class ClcxHelper : NativeWindow, IDisposable
         UnregisterHotKey(Handle, HOTKEY_ID);
         UnregisterHotKey(Handle, MEETING_ID);
         if (meeting != null) meeting.Abort();
+        if (Bridge != null) Bridge.Dispose();
+        if (Files != null) Files.Dispose();
         tray.Visible = false;
         tray.Dispose();
         DestroyHandle();
@@ -533,6 +676,109 @@ public class MeetingAssist
 
     public MeetingAssist(ClcxHelper h) { host = h; }
 
+    // ---- Trial V0.1 ----
+    Watchdog.TranscriptWriter tw;
+    Watchdog.TrialPanel tpanel;
+    System.Collections.Generic.List<Watchdog.TranscriptLine> synth;
+    int synthNext;
+    string lastLine = "";
+    public bool CloudOn { get { return tpanel != null && tpanel.CloudOn; } }
+
+    void StartTrial()
+    {
+        tw = new Watchdog.TranscriptWriter(host.MeetingNotesDir, started, host.Transcriber == "local" ? "local whisper.cpp, " + Path.GetFileName(host.WhisperModel) : host.Transcriber == "groq" ? "Groq " + host.GroqModel + ", cloud" : "synthetic fixture");
+        host.Log("Meeting Supporter (trial) started, transcript: " + tw.TxtPath);
+        worker = new Thread(() => { foreach (var a in work.GetConsumingEnumerable()) { try { a(); } catch (Exception ex) { host.Log("  meeting worker: " + ex.Message); } } }) { IsBackground = true, Name = "meeting worker" };
+        worker.Start();
+        tpanel = new Watchdog.TrialPanel(host.Transcriber == "groq" ? "Groq (cloud)" : host.Transcriber);
+        tpanel.StopRequested += Stop;
+        tpanel.CompanionRequested += host.OpenCompanion;
+        tpanel.TeleprompterRequested += host.OpenTeleprompter;
+        tpanel.CloudToggled += on => host.Log("  cloud web search " + (on ? "enabled" : "disabled") + " for this meeting");
+        tpanel.FindRequested += q =>
+        {
+            var i = new Watchdog.Intent { Action = Watchdog.Actions.File, Query = q, Source = "manual" };
+            var d = host.Policy.Evaluate(i, q, DateTime.Now);
+            if (!d.Allowed) { if (d.Reason == "duplicate_query") host.Policy.Reset(); d.Query = Watchdog.IntentPolicy.CleanQuery(q); }
+            var hits = host.Files != null ? host.Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
+            ShowFiles(d.Query, hits, "manual");
+        };
+        tpanel.CanOpen = p => host.Files != null && host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p);
+        tpanel.Show();
+        ClassifierChanged();
+        if (host.Bridge != null && !host.Bridge.Paired) ShowPairCode();
+        if (host.Transcriber == "synthetic")
+        {
+            synth = Watchdog.SyntheticScript.Parse(File.ReadAllText(host.SyntheticFixture));
+            synthNext = 0;
+            chunkTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            chunkTimer.Tick += (s, e) => SynthTick();
+            chunkTimer.Start();
+        }
+        else
+        {
+            them = new AudioSource("system audio", true) { Log = host.Log };
+            me = new AudioSource("mic", false) { Log = host.Log };
+            chunkNo = 1; chunkStartSec = 0;
+            them.Start(ChunkPath("them", chunkNo));
+            me.Start(ChunkPath("me", chunkNo));
+            chunkTimer = MakeTimer(host.MeetingChunkSec, Rotate);
+        }
+        clockTimer = MakeTimer(1, UpdateStatus);
+    }
+
+    void SynthTick()
+    {
+        double now = (DateTime.Now - started).TotalSeconds * host.SyntheticSpeed;
+        var segs = new System.Collections.Generic.List<Tuple<double, string>>();
+        while (synthNext < synth.Count && synth[synthNext].OffsetSec <= now)
+        {
+            var l = synth[synthNext++];
+            segs.Add(Tuple.Create(l.OffsetSec / host.SyntheticSpeed, l.Speaker + ": " + l.Text));
+        }
+        if (segs.Count > 0) { var copy = segs; work.Add(() => AddSegments(copy)); }
+    }
+
+    // Trial path for new transcript segments ("Me: text" / "Them: text").
+    void AddSegments(System.Collections.Generic.List<Tuple<double, string>> segs)
+    {
+        if (aborted || segs.Count == 0) return;
+        var add = new System.Collections.Generic.List<Watchdog.TranscriptLine>();
+        foreach (var s in segs)
+        {
+            int c = s.Item2.IndexOf(": ");
+            add.Add(new Watchdog.TranscriptLine { OffsetSec = s.Item1, Wall = started.AddSeconds(s.Item1), Speaker = s.Item2.Substring(0, c), Text = s.Item2.Substring(c + 2) });
+        }
+        try { tw.Add(add); } catch (Exception ex) { host.Log("  transcript write failed: " + ex.Message); }
+        lock (tGate) foreach (var l in add) lines.Add("[" + l.Stamp() + "] " + l.Speaker + ": " + l.Text);
+        // Each line becomes one short classification event with the previous line as context. Never the whole transcript.
+        if (host.Bridge != null) foreach (var l in add) { host.Bridge.Enqueue(l.Speaker, l.Text, lastLine); lastLine = l.Text; }
+        string tail = Tail(2);
+        ui.Post(_ => { if (tpanel != null && !aborted) tpanel.SetLive(tail); }, null);
+    }
+
+    public void ClassifierChanged() { if (tpanel != null) tpanel.SetClassifier(host.ClassifierLabel()); }
+    public void ShowPairCode() { if (tpanel != null && host.Bridge != null) tpanel.SetNote("pair code " + host.Bridge.PairCode); }
+    public void ShowFiles(string q, System.Collections.Generic.List<Watchdog.FileHit> hits, string source) { if (tpanel != null && !stopping) tpanel.AddFiles(q, hits, source); }
+    public void ShowWeb(string q, string ans, string title, string url, bool grounded, int n) { if (tpanel != null && !stopping) tpanel.AddWeb(q, ans, title, url, grounded, n); }
+    DateTime lastNote = DateTime.MinValue;
+    public void ShowNote(string s) { if (tpanel != null && !stopping && (DateTime.Now - lastNote).TotalSeconds > 60) { lastNote = DateTime.Now; tpanel.AddHint(s); } }
+
+    void FinishTrial()
+    {
+        if (aborted) return;
+        try { tw.Finish(DateTime.Now); } catch (Exception ex) { host.Log("  transcript finish failed: " + ex.Message); }
+        host.Log("Meeting Supporter stopped, transcript: " + tw.TxtPath + " (" + tw.Count + " lines)");
+        ui.Post(_ =>
+        {
+            try { tpanel.Close(); } catch {}
+            try { Process.Start(new ProcessStartInfo(tw.TxtPath) { UseShellExecute = true }); } catch {}
+            try { if (dir != null) Directory.Delete(dir, true); } catch {}
+            host.Notify("Transcript saved to " + tw.TxtPath + " (and .md)");
+            if (Finished != null) Finished();
+        }, null);
+    }
+
     public void Start()
     {
         ui = SynchronizationContext.Current;
@@ -541,6 +787,7 @@ public class MeetingAssist
         Directory.CreateDirectory(dir);
         shotPath = Path.Combine(dir, "screen.jpg");
         transcriptPath = Path.Combine(dir, "transcript.txt");
+        if (host.Trial) { StartTrial(); return; }
         host.Log("Meeting assist started: " + dir);
 
         them = new AudioSource("system audio", true) { Log = host.Log };
@@ -580,6 +827,7 @@ public class MeetingAssist
 
     void UpdateStatus()
     {
+        if (tpanel != null) { tpanel.SetElapsed(Elapsed(), stopping); if (DateTime.Now.Second % 5 == 0) ClassifierChanged(); return; }
         if (stopping) return;
         panel.SetStatus("Listening " + Elapsed() + (assistBusy ? "   thinking..." : "") + (work.Count > 1 ? "   transcribing..." : ""));
     }
@@ -608,6 +856,7 @@ public class MeetingAssist
             for (int j = 0; j < themCount; j++)
                 if (Math.Abs(segs[i].Item1 - segs[j].Item1) < 10 && Overlap(segs[i].Item2.Substring(4), segs[j].Item2.Substring(6)) >= 0.6) { segs.RemoveAt(i); break; }
         segs.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+        if (host.Trial) { AddSegments(segs); return; }
         var added = new System.Collections.Generic.List<string>();
         foreach (var s in segs)
         {
@@ -838,10 +1087,11 @@ public class MeetingAssist
         if (stopping) return;
         stopping = true;
         foreach (var t in new[] { chunkTimer, shotTimer, assistTimer, clockTimer }) if (t != null) t.Stop();
-        panel.SetStatus("Stopping: finishing the transcript and writing notes...");
+        if (tpanel != null) tpanel.SetElapsed(Elapsed(), true);
+        else panel.SetStatus("Stopping: finishing the transcript and writing notes...");
         Rotate();
-        them.Stop(); me.Stop();
-        work.Add(WriteNotes);
+        if (them != null) { them.Stop(); me.Stop(); }
+        work.Add(host.Trial ? (Action)FinishTrial : WriteNotes);
         work.CompleteAdding();
     }
 
@@ -849,8 +1099,9 @@ public class MeetingAssist
     public void Abort()
     {
         aborted = true; stopping = true;
-        try { them.Stop(); me.Stop(); work.CompleteAdding(); } catch {}
-        try { panel.Close(); } catch {}
+        try { if (them != null) { them.Stop(); me.Stop(); } work.CompleteAdding(); } catch {}
+        try { if (panel != null) panel.Close(); } catch {}
+        try { if (tpanel != null) { tpanel.Close(); tw.Finish(DateTime.Now); } } catch {}
     }
 
     void WriteNotes()
@@ -970,11 +1221,17 @@ public class MeetingPanel : Form
 
 # Compiling the C# above takes up to a minute, so keep the result as a DLL named
 # after the source hash and the PowerShell version; edits to the C# rebuild it.
-$sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($source + $PSVersionTable.PSVersion))
+# The Trial V0.1 classes (src\TrialCore.cs, src\TrialUi.cs) are compiled in too; they stay idle unless trial.json enables them.
+$trialSources = @('src\TrialCore.cs', 'src\TrialUi.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$refs += @('System.Net.Sockets', 'System.Security.Cryptography', 'System.IO.FileSystem.Watcher') | Where-Object { try { [void][System.Reflection.Assembly]::Load($_); $true } catch { $false } }
+$allText = (@($source) + @($trialSources | ForEach-Object { Get-Content $_ -Raw })) -join "`n"
+$sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($allText + $PSVersionTable.PSVersion))
 $dll = Join-Path $dataDir ('ClcxHelper-' + [Convert]::ToHexString($sha).Substring(0, 12) + '.dll')
 if (-not (Test-Path $dll)) {
     Get-ChildItem $dataDir -Filter 'ClcxHelper-*.dll' | Remove-Item -ErrorAction SilentlyContinue
-    Add-Type -ReferencedAssemblies $refs -TypeDefinition $source -OutputAssembly $dll -OutputType Library
+    $mainCs = Join-Path $workDir 'ClcxHelper.cs'
+    Set-Content -LiteralPath $mainCs -Value $source -Encoding utf8
+    Add-Type -ReferencedAssemblies $refs -Path (@($mainCs) + $trialSources) -OutputAssembly $dll -OutputType Library
 }
 Add-Type -Path $dll
 
@@ -1010,10 +1267,23 @@ $h.MeetingShotSec = $MeetingShotSec
 $h.MeetingAssistSec = $MeetingAssistSec
 $h.MeetingNotesDir = $MeetingNotesDir
 
+if ($Trial) {
+    # Trial defaults: local transcription, no screenshots, no summaries, cloud search off until ticked per meeting.
+    $h.Transcriber = if ($Trial.transcriber) { [string]$Trial.transcriber } else { 'local' }
+    if ($Trial.whisperModel) { $h.WhisperModel = [Environment]::ExpandEnvironmentVariables([string]$Trial.whisperModel) }
+    if ($Trial.chunkSec) { $h.MeetingChunkSec = [int]$Trial.chunkSec }
+    $h.SyntheticFixture = if ($Trial.syntheticFixture) { [string]$Trial.syntheticFixture } else { Join-Path $PSScriptRoot 'tests\fixtures\synthetic-meeting.txt' }
+    if ($Trial.syntheticSpeed) { $h.SyntheticSpeed = [double]$Trial.syntheticSpeed }
+    $h.LogPrivateText = [bool]$Trial.logPrivateText
+    $port = if ($Trial.port) { [int]$Trial.port } else { 47613 }
+    $folders = [string[]]@($Trial.indexFolders | Where-Object { $_ })
+    $h.StartTrial($folders, (Join-Path $dataDir 'trial\file-index.json'), $port, (Join-Path $PSScriptRoot 'companion'))
+}
+
 if (-not $h.Register()) {
     $h.Notify("Ctrl+Alt+$HotkeyKey is already taken by another app.", 'Error')
     Start-Sleep 5; $h.Dispose(); exit 1
 }
-$meetingNote = if ($h.RegisterMeeting()) { " Ctrl+Alt+$MeetingKey starts meeting assist." } else { " (Ctrl+Alt+$MeetingKey is taken, so meeting assist is only in the tray menu.)" }
+$meetingNote = if ($h.RegisterMeeting()) { if ($Trial) { " Ctrl+Alt+$MeetingKey starts Meeting Supporter (trial)." } else { " Ctrl+Alt+$MeetingKey starts meeting assist." } } else { " (Ctrl+Alt+$MeetingKey is taken, so meeting assist is only in the tray menu.)" }
 $h.Notify("Ready. Select text and press Ctrl+Alt+$HotkeyKey (start it with cx for Codex).$meetingNote")
 try { [System.Windows.Forms.Application]::Run() } finally { $h.Dispose(); $mutex.ReleaseMutex() }

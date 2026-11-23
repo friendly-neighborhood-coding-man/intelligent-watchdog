@@ -1,0 +1,56 @@
+# Turns the Meeting Supporter Trial V0.1 on or off and shows what it needs.
+#   pwsh -File trial.ps1 -Status
+#   pwsh -File trial.ps1 -Enable [-Folder D:\Work,D:\OneDrive\Documents] [-Transcriber local|synthetic|groq] [-Model <path to ggml .bin>]
+#   pwsh -File trial.ps1 -Disable          (rollback: the original clcx meeting assist comes back)
+# Settings live in %LOCALAPPDATA%\clcx\trial.json, never in the repository. Restart the helper afterwards
+# (tray icon > Exit, then Start-ScheduledTask 'clcx helper').
+param(
+    [switch]$Enable, [switch]$Disable, [switch]$Status,
+    [string[]]$Folder, [ValidateSet('local', 'synthetic', 'groq')][string]$Transcriber,
+    [string]$Model, [int]$ChunkSec, [double]$SyntheticSpeed, [switch]$Restart
+)
+$ErrorActionPreference = 'Stop'
+$dataDir = Join-Path $env:LOCALAPPDATA 'clcx'
+$cfgPath = Join-Path $dataDir 'trial.json'
+New-Item -ItemType Directory -Force $dataDir | Out-Null
+$cfg = if (Test-Path $cfgPath) { Get-Content $cfgPath -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+if (-not $cfg.ContainsKey('transcriber')) { $cfg.transcriber = 'local' }
+if (-not $cfg.ContainsKey('whisperModel')) { $cfg.whisperModel = '%LOCALAPPDATA%\clcx\models\ggml-base.en.bin' }
+if (-not $cfg.ContainsKey('chunkSec')) { $cfg.chunkSec = 15 }
+if (-not $cfg.ContainsKey('port')) { $cfg.port = 47613 }
+if (-not $cfg.ContainsKey('indexFolders')) { $cfg.indexFolders = @() }
+if (-not $cfg.ContainsKey('logPrivateText')) { $cfg.logPrivateText = $false }
+
+if ($Enable) { $cfg.enabled = $true }
+if ($Disable) { $cfg.enabled = $false }
+if ($Folder) { $cfg.indexFolders = @($Folder | ForEach-Object { (Resolve-Path $_).Path }) }
+if ($Transcriber) { $cfg.transcriber = $Transcriber }
+if ($Model) { $cfg.whisperModel = $Model }
+if ($ChunkSec) { $cfg.chunkSec = $ChunkSec }
+if ($SyntheticSpeed) { $cfg.syntheticSpeed = $SyntheticSpeed }
+if ($Enable -or $Disable -or $Folder -or $Transcriber -or $Model -or $ChunkSec -or $SyntheticSpeed) {
+    $cfg | ConvertTo-Json -Depth 4 | Set-Content $cfgPath -Encoding utf8
+    Write-Host "Saved $cfgPath"
+}
+
+$model = [Environment]::ExpandEnvironmentVariables($cfg.whisperModel)
+$ff = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+$hasFilter = $ff -and ((& $ff -hide_banner -filters 2>$null) -match '\bwhisper\b')
+$companion = Join-Path $PSScriptRoot 'companion'
+[pscustomobject]@{
+    TrialEnabled      = [bool]$cfg.enabled
+    Transcriber       = $cfg.transcriber
+    FfmpegWhisper     = if ($hasFilter) { "ok ($ff)" } else { 'MISSING: install an ffmpeg build with the whisper filter' }
+    WhisperModel      = if (Test-Path $model) { "ok ($model)" } else { "MISSING: $model" }
+    IndexFolders      = if ($cfg.indexFolders.Count) { $cfg.indexFolders -join '; ' } else { '(none: pick folders with -Folder)' }
+    CompanionBuilt    = if (Test-Path "$companion\dist\companion.js") { 'ok' } else { 'no: cd companion; npm ci; npm run build' }
+    FirebaseConfig    = if (Test-Path "$companion\firebase-config.local.json") { 'ok (gitignored)' } else { 'MISSING: companion\firebase-config.local.json' }
+    CompanionUrl      = "http://localhost:$($cfg.port)/"
+} | Format-List
+
+if ($Restart) {
+    Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object { $_.CommandLine -match 'clcx\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Start-Sleep 1
+    Start-ScheduledTask 'clcx helper'
+    Write-Host 'Helper restarted.'
+}
