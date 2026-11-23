@@ -14,9 +14,13 @@ $out = Join-Path $PSScriptRoot (".work\bench\" + (Get-Date -Format 'yyyyMMdd-HHm
 $companion = Join-Path $root 'companion'
 function Build-Variant([string]$v) {
     Push-Location $companion
-    $define = if ($v -eq 'v01') { @('--define:__WD_PREFLIGHT__=false') } else { @() }
-    npx esbuild src/companion.js src/teleprompter.js --bundle --format=esm --target=chrome130 --outdir=dist --legal-comments=linked @define 2>&1 | Out-Null
+    if ($v -eq 'v01') { npx esbuild src/companion.js src/teleprompter.js --bundle --format=esm --target=chrome130 --outdir=dist --legal-comments=linked '--define:__WD_PREFLIGHT__=false' 2>&1 | Out-Null }
+    else { npm run build 2>&1 | Out-Null }
+    $line = (Select-String dist\companion.js -Pattern 'var PREFLIGHT =' | Select-Object -First 1).Line
     Pop-Location
+    # Verify the bundle before using it (round 1 of this benchmark silently ran V0.2 for every "v01" trial).
+    $isV01 = $line -match '= false \? true : false|= false;'
+    if (($v -eq 'v01') -ne $isV01) { throw "HARNESS: companion build for $v is wrong: $line" }
 }
 function Get-Baseline {
     $cpu = @(); 1..15 | ForEach-Object { $cpu += (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime; Start-Sleep -Milliseconds 700 }

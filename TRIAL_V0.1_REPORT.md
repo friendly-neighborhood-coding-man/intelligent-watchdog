@@ -258,3 +258,77 @@ The old analysis counted a paragraph as "reached" when the highlight passed its 
 - Final results arrived up to about 10 s after the words were spoken.
 
 So the skip/reacquire behaviour is **verified only acoustically** (section 8.2), not with a human voice. Please redo part 1 and skip paragraph 3 entirely.
+
+## 10. Matched-load benchmark: V0.1 vs V0.2 (2026-11-24, 02:49 to 03:10 KST)
+
+**Setup.**
+- Machine quieted by you: WSL/Docker, ChatGPT and extra browsers closed.
+- Every trial: identical TTS WAV (sha256 prefix `BAE48CE245EE`, same voice and text: the 16-line fixture, about 75 s of audio). Local Whisper `base.en` with 15 s chunks. Companion in the D: profile, teleprompter off. Same helper process and settings.
+- V0.1 = the V0.2 companion built with `--define:__WD_PREFLIGHT__=false` (no Nano preflight). The harness checks the bundle before each trial.
+- Order V0.1, V0.2, V0.1, V0.2, V0.1, V0.2, so background drift hits both variants equally. Each trial records a 15 s baseline first.
+- Script: `tests/benchmark.ps1`. Raw data: `tests/.work/bench/20261124-024925/`.
+- A first run (02:27) was invalid for V0.1: the build flag was not applied, so all 6 trials ran V0.2. Its 3 V0.2-labelled trials agree with the table below (Q3 7.1/7.8/8.1 s, Friday 10.6/12.0/10.1 s). The harness bug is fixed.
+
+**Baseline before each trial:**
+
+| | V0.1 trials | V0.2 trials |
+|---|---|---|
+| System CPU, 15 s average | 5.9 / 7.0 / 8.8 % | 6.8 / 7.7 / 11.2 % |
+| Free RAM | 6200 to 6419 MB | 6273 to 6637 MB |
+
+**Results.** Each value is from one trial. Medians are over 3 trials; P95 is shown only where there are 10 or more samples.
+
+| Measurement | V0.1 (no preflight) | V0.2 (preflight) |
+|---|---|---|
+| Speech-to-file-card, "Q3 budget report" | 14.2, 14.0, 13.8 s (median 14.0) | **7.7, 7.5, 7.9 s (median 7.7)** |
+| Speech-to-file-card, "presentation from Friday" | 13.3, 14.2, **no card** (median 13.8 of 2) | **11.0, 10.3, 10.9 s (median 10.9)** |
+| All cards | n=5, median 14.0 s | n=6, median 7.9 s |
+| Nano calls per meeting (16 lines) | 16, 16, 12 | 5, 5, 5 |
+| Preflight skips | 0 | 11, 11, 11 |
+| Nano timeouts (20 s) | 0, 0, **1** (trial 5: the Friday line timed out, so no card) | 0, 0, 0 |
+| Warm Nano call | n=44, median 3290 ms, P95 3719 ms, max 4753 ms | n=15, median 3432 ms, P95 3629 ms |
+| Cold start (first Nano prompt after Chrome launch) | 21.5, 27.7, 38.0 s | 23.6, 24.5, 28.3 s |
+| Whisper "Them" per 15 s chunk | n=18, median 3206 ms, P95 3638 ms | n=18, median 3093 ms, P95 3834 ms |
+| System CPU during the meeting (average) | 15.7 / 17.6 / 18.6 % | 14.4 / 14.6 / 14.7 % |
+| Lowest free RAM during the meeting | 2441 to 2708 MB | 2416 to 2788 MB |
+| Network | 0 external requests | 0 external requests |
+
+**Where the time goes (V0.2).** Per request, from the helper log:
+- Wait for the 15 s chunk to close: about 0 s for Q3 and about 4 s for Friday, because of where this WAV's sentences fall.
+- Whisper on that chunk: 2.7 to 3.6 s.
+- One Nano call: about 3.4 s.
+- Bridge plus search: under 0.1 s.
+
+V0.1 is slower because it classifies every line, **one at a time**. The request line waits behind the 2 or 3 lines before it from the same chunk, about 3.2 s each, which is +6.3 s for Q3.
+
+**Conclusions, limited to what the data shows:**
+- On this fixed input and quiet machine, V0.2 roughly halves Q3 card latency (14.0 to 7.7 s) and cuts Friday by about 3 s.
+- V0.2 also avoided 11 of 16 Nano calls per meeting, and had no timeouts in 3 trials (V0.1 had 1 in 3).
+- CPU during the meeting was about 3 percentage points lower. RAM was unchanged.
+- Cold start is about 21 to 38 s in both variants. Warm Nano latency per call is the same (about 3.3 to 3.4 s); the preflight saves calls, not time per call.
+- **Caveat:** in this WAV the Q3 sentence happens to end right at a chunk boundary. With real speech, the chunk-boundary wait averages about 7.5 s (anywhere from 0 to 15 s), so real requests should expect roughly 11 to 22 s on V0.2 until the chunking changes.
+
+### 10.1 Proposed smallest change to cut speech-to-file-card latency (not implemented)
+
+The largest remaining and most variable cost is **waiting for the fixed 15 s chunk to close** (0 to 15 s). Whisper (about 3 s) and Nano (about 3.4 s) are each smaller and roughly fixed.
+
+**Proposal: cut chunks at speech pauses.** Close the current chunk when the audio has been quiet for about 700 ms after at least 1.5 s of speech, and still at the 15 s maximum. This is one change in `AudioSource`/`Rotate` in the helper: the level is already computed per 100 ms window, and the same single Whisper process stays. **No concurrent Whisper instances.**
+
+Supporting measurements: `tests/whisper-bench.ps1` on the quiet machine, same 58 s synthetic speech.
+
+| Chunk length | Average per chunk | Word error rate |
+|---|---|---|
+| 2 s | 1.69 s | 0.21 |
+| 3 s | 1.47 s | 0.07 |
+| 5 s | 1.48 s | 0.03 |
+| 15 s | 1.86 s | 0.00 |
+
+- Each Whisper run has a fixed cost of about 1.4 to 1.5 s (mostly model load). Shorter chunks cost about the same per run, so total CPU rises with the number of chunks.
+- Cutting by **time** at 2 to 3 s raises WER sharply, because words get split. Cutting at **pauses** avoids mid-word cuts.
+- Expected effect, an estimate to verify: boundary wait drops from 0 to 15 s to about 0.7 s, giving about 0.7 + 3 + 3.4 ≈ **7 to 8 s for any sentence position**. The cost is about one extra Whisper run (about 1.5 s of CPU) per utterance.
+- Verification before adopting: the same A/B harness with the current helper vs pause-cut. Add WER on the transcript and Whisper CPU-seconds per audio-second, and test a continuous talker who never pauses (falls back to the 15 s cap).
+
+Not proposed now:
+- Concurrent Whisper (CPU and RAM feasibility not benchmarked; you asked not to).
+- A reused Nano session (needs an SDK option).
+- A smaller Whisper model (base.en is already the smallest English model with low WER here).
