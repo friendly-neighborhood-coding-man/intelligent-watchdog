@@ -92,6 +92,10 @@ public class ClcxHelper : NativeWindow, IDisposable
     public double SyntheticSpeed = 1.0;
     public bool LogPrivateText;
     public string ChromeExe, ChromeProfile;   // optional: a dedicated Chrome profile for the companion (Gemini Nano needs 20 GB free on its drive)
+    public string TrialTranscriptDir;         // trial transcripts; default D:\AI\WatchdogPrivate\Transcripts (not a synced Documents folder)
+    public bool OpenTranscriptOnStop = true;
+    public string StatePath;                  // %LOCALAPPDATA%\clcx\trial\state.json, read by the test harness (no codes, tokens or text)
+    System.Windows.Forms.Timer stateTimer;
     SynchronizationContext uiCtx;
     ContextMenuStrip menu;
 
@@ -130,6 +134,37 @@ public class ClcxHelper : NativeWindow, IDisposable
         Bridge.OnStatus = (st, det, ms) => { var m = meeting; if (m != null) uiCtx.Post(_ => m.ClassifierChanged(), null); };
         Bridge.OnWebResult = OnWebResult;
         try { Bridge.Start(); } catch (Exception ex) { Log("trial: companion bridge failed to start on port " + port + ": " + ex.Message); Bridge = null; }
+        StatePath = Path.Combine(Path.GetDirectoryName(indexPath), "state.json");
+        stateTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+        stateTimer.Tick += (s, e) => WriteState();
+        stateTimer.Start();
+        WriteState();
+    }
+
+    // Small machine-readable state for tests and diagnostics. Written every 2 s and on every change.
+    public void WriteState()
+    {
+        if (!Trial || string.IsNullOrEmpty(StatePath)) return;
+        try
+        {
+            var m = meeting;
+            var o = new System.Collections.Generic.Dictionary<string, object>
+            {
+                { "pid", Environment.ProcessId }, { "trial", true }, { "updated", DateTime.Now.ToString("o") },
+                { "meeting", m == null ? "idle" : m.IsStopping ? "stopping" : "running" },
+                { "meetingStarted", m == null ? null : m.StartedAt.ToString("o") },
+                { "panelVisible", m != null && m.PanelVisible },
+                { "transcriber", Transcriber }, { "transcriptDir", TrialTranscriptDir },
+                { "bridge", Bridge != null }, { "paired", Bridge != null && Bridge.Paired }, { "companionConnected", Bridge != null && Bridge.Connected },
+                { "classifier", Bridge == null ? "off" : Bridge.ClassifierState }, { "onDeviceReady", OnDeviceReady },
+                { "indexedFiles", Files == null ? 0 : Files.Count }
+            };
+            Directory.CreateDirectory(Path.GetDirectoryName(StatePath));
+            string tmp = StatePath + ".tmp";
+            File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(o));
+            File.Move(tmp, StatePath, true);
+        }
+        catch {}
     }
 
     public void OpenCompanion()
@@ -229,8 +264,12 @@ public class ClcxHelper : NativeWindow, IDisposable
 
     public void ToggleMeeting()
     {
-        if (meeting != null) { meeting.Stop(); return; }
-        if (Trial) { StartTrialMeeting(); return; }
+        if (meeting != null)
+        {
+            if (meeting.IsStopping) { Log("meeting toggle ignored: the previous meeting is still saving"); Notify("Still saving the last meeting; try again in a moment."); return; }
+            meeting.Stop(); WriteState(); return;
+        }
+        if (Trial) { StartTrialMeeting(); WriteState(); return; }
         if (string.IsNullOrEmpty(ClaudeExe)) { Notify("Meeting assist needs the claude CLI on PATH.", ToolTipIcon.Error); return; }
         if (Transcriber == "groq")
         {
@@ -273,7 +312,7 @@ public class ClcxHelper : NativeWindow, IDisposable
             Policy.Reset();
             if (Bridge != null) Bridge.ClearQueue();
             meeting = new MeetingAssist(this);
-            meeting.Finished = () => { meeting = null; tray.Text = "clcx: ready"; };
+            meeting.Finished = () => { meeting = null; tray.Text = "clcx: ready"; WriteState(); };
             meeting.Start();
             tray.Text = "clcx: Meeting Supporter on";
         }
@@ -710,10 +749,13 @@ public class MeetingAssist
     int synthNext;
     string lastLine = "";
     public bool CloudOn { get { return tpanel != null && tpanel.CloudOn; } }
+    public bool IsStopping { get { return stopping; } }
+    public DateTime StartedAt { get { return started; } }
+    public bool PanelVisible { get { return tpanel != null && tpanel.Visible; } }
 
     void StartTrial()
     {
-        tw = new Watchdog.TranscriptWriter(host.MeetingNotesDir, started, host.Transcriber == "local" ? "local whisper.cpp, " + Path.GetFileName(host.WhisperModel) : host.Transcriber == "groq" ? "Groq " + host.GroqModel + ", cloud" : "synthetic fixture");
+        tw = new Watchdog.TranscriptWriter(string.IsNullOrEmpty(host.TrialTranscriptDir) ? host.MeetingNotesDir : host.TrialTranscriptDir, started, host.Transcriber == "local" ? "local whisper.cpp, " + Path.GetFileName(host.WhisperModel) : host.Transcriber == "groq" ? "Groq " + host.GroqModel + ", cloud" : "synthetic fixture");
         host.Log("Meeting Supporter (trial) started, transcript: " + tw.TxtPath);
         worker = new Thread(() => { foreach (var a in work.GetConsumingEnumerable()) { try { a(); } catch (Exception ex) { host.Log("  meeting worker: " + ex.Message); } } }) { IsBackground = true, Name = "meeting worker" };
         worker.Start();
@@ -800,10 +842,13 @@ public class MeetingAssist
         ui.Post(_ =>
         {
             try { tpanel.Close(); } catch {}
-            try { Process.Start(new ProcessStartInfo(tw.TxtPath) { UseShellExecute = true }); } catch {}
             try { if (dir != null) Directory.Delete(dir, true); } catch {}
-            host.Notify("Transcript saved to " + tw.TxtPath + " (and .md)");
+            // Ready for the next meeting before anything else can block this thread.
             if (Finished != null) Finished();
+            host.Notify("Transcript saved to " + tw.TxtPath + " (and .md)");
+            // Opening the file can block for minutes (shell/app activation), so never on the UI thread.
+            string txt = tw.TxtPath;
+            if (host.OpenTranscriptOnStop) Task.Run(() => { try { Process.Start(new ProcessStartInfo(txt) { UseShellExecute = true }); } catch {} });
         }, null);
     }
 
@@ -920,7 +965,14 @@ public class MeetingAssist
     {
         try
         {
-            if (!File.Exists(path)) return;
+            if (!File.Exists(path)) { if (host.Trial) host.Log("  chunk " + Path.GetFileName(path) + ": MISSING (capture produced no file)"); return; }
+            // Trial diagnostics: capture (bytes, seconds, level) vs. chunking vs. transcription. No audio content leaves here.
+            if (host.Trial)
+            {
+                long bytes = new FileInfo(path).Length;
+                double rms; int loud; ChunkLevel(path, out rms, out loud);
+                host.Log("  chunk " + Path.GetFileName(path) + ": " + (bytes / 4.0 / AudioSource.Rate).ToString("0.0") + " s, rms " + rms.ToString("0.0000") + ", loud 100ms-windows " + loud + (loud >= 3 ? " -> transcribe" : " -> silent, skipped"));
+            }
             if (!HasSpeech(path)) return;
             if (host.Transcriber == "groq") { TranscribeGroq(path, who, startSec, segs); return; }
             string srt = Path.Combine(dir, Path.GetFileNameWithoutExtension(path) + ".srt");
@@ -1008,6 +1060,20 @@ public class MeetingAssist
         for (int i = 0; i < n; i++) { float v = BitConverter.ToSingle(f32, i * 4); w.Write((short)Math.Max(-32768, Math.Min(32767, (int)(v * 32767)))); }
         w.Flush();
         return ms.ToArray();
+    }
+
+    static void ChunkLevel(string path, out double rms, out int loud)
+    {
+        var bytes = File.ReadAllBytes(path);
+        int n = bytes.Length / 4, win = AudioSource.Rate / 10; double all = 0; loud = 0;
+        for (int i = 0; i + win <= n; i += win)
+        {
+            double e = 0;
+            for (int j = i; j < i + win; j++) { float v = BitConverter.ToSingle(bytes, j * 4); e += v * v; }
+            all += e;
+            if (Math.Sqrt(e / win) > 0.006) loud++;
+        }
+        rms = n == 0 ? 0 : Math.Sqrt(all / n);
     }
 
     // Skips whisper on near-silent chunks: it is slow there and makes things up.
@@ -1253,7 +1319,7 @@ public class MeetingPanel : Form
 # after the source hash and the PowerShell version; edits to the C# rebuild it.
 # The Trial V0.1 classes (src\TrialCore.cs, src\TrialUi.cs) are compiled in too; they stay idle unless trial.json enables them.
 $trialSources = @('src\TrialCore.cs', 'src\TrialUi.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
-$refs += @('System.Net.Sockets', 'System.Security.Cryptography', 'System.IO.FileSystem.Watcher') | Where-Object { try { [void][System.Reflection.Assembly]::Load($_); $true } catch { $false } }
+$refs += @('System.Net.Sockets', 'System.Security.Cryptography', 'System.IO.FileSystem.Watcher', 'System.Threading.ThreadPool') | Where-Object { try { [void][System.Reflection.Assembly]::Load($_); $true } catch { $false } }
 $allText = (@($source) + @($trialSources | ForEach-Object { Get-Content $_ -Raw })) -join "`n"
 $sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($allText + $PSVersionTable.PSVersion))
 $dll = Join-Path $dataDir ('ClcxHelper-' + [Convert]::ToHexString($sha).Substring(0, 12) + '.dll')
@@ -1305,6 +1371,9 @@ if ($Trial) {
     $h.SyntheticFixture = if ($Trial.syntheticFixture) { [string]$Trial.syntheticFixture } else { Join-Path $PSScriptRoot 'tests\fixtures\synthetic-meeting.txt' }
     if ($Trial.syntheticSpeed) { $h.SyntheticSpeed = [double]$Trial.syntheticSpeed }
     $h.LogPrivateText = [bool]$Trial.logPrivateText
+    # Trial transcripts stay out of synced folders (Documents may be redirected to OneDrive). Classic keeps $MeetingNotesDir.
+    $h.TrialTranscriptDir = if ($Trial.transcriptDir) { [Environment]::ExpandEnvironmentVariables([string]$Trial.transcriptDir) } else { 'D:\AI\WatchdogPrivate\Transcripts' }
+    if ($null -ne $Trial.openTranscriptOnStop) { $h.OpenTranscriptOnStop = [bool]$Trial.openTranscriptOnStop }
     if ($Trial.chromeProfile) {
         $h.ChromeProfile = [Environment]::ExpandEnvironmentVariables([string]$Trial.chromeProfile)
         $h.ChromeExe = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1

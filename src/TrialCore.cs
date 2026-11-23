@@ -878,6 +878,11 @@ namespace Watchdog
         {
             using (c)
             {
+                // Timings per stage so a slow answer can be pinned on reading, handling or writing. Paths only:
+                // never bodies, tokens or meeting text.
+                var sw = Stopwatch.StartNew();
+                long readMs = -1, routeMs = -1;
+                string what = "(no request)";
                 try
                 {
                     var rep = c.Client.RemoteEndPoint as IPEndPoint;
@@ -885,11 +890,18 @@ namespace Watchdog
                     c.ReceiveTimeout = 10000; c.SendTimeout = 10000;
                     var s = c.GetStream();
                     var req = await Read(s);
+                    readMs = sw.ElapsedMilliseconds;
                     if (req == null) return;
+                    what = req.Method + " " + req.Path;
                     var resp = await Route(req);
+                    routeMs = sw.ElapsedMilliseconds - readMs;
                     await Write(s, resp.Item1, resp.Item2, resp.Item3);
+                    bool longPoll = req.Path == "/api/events";
+                    if (sw.ElapsedMilliseconds > (longPoll ? 25000 : 1500)) Log("  bridge: slow " + what + ": read " + readMs + " ms, handle " + routeMs + " ms, total " + sw.ElapsedMilliseconds + " ms; pool threads " + ThreadPool.ThreadCount + ", queued " + ThreadPool.PendingWorkItemCount);
                 }
-                catch (Exception ex) { Log("  bridge: " + ex.GetType().Name + ": " + ex.Message); }
+                catch (OperationCanceledException) { if (readMs >= 0) Log("  bridge: " + what + " cancelled after " + sw.ElapsedMilliseconds + " ms"); /* else: idle pre-connection, normal */ }
+                catch (IOException) { Log("  bridge: client closed the connection before the answer to " + what + " (read " + readMs + " ms, handle " + routeMs + " ms, total " + sw.ElapsedMilliseconds + " ms)"); }
+                catch (Exception ex) { Log("  bridge: " + what + " failed after " + sw.ElapsedMilliseconds + " ms: " + ex.GetType().Name + ": " + ex.Message); }
             }
         }
 
@@ -1042,6 +1054,7 @@ namespace Watchdog
                 pairCode = RandomNumberGenerator.GetInt32(0, 1000000).ToString("000000");   // single use
                 pairFails = 0;
                 LastSeen = DateTime.UtcNow;
+                ClassifierState = "not_initialized";   // a new companion must report readiness itself; never inherit the old one's
                 Log("companion: paired");
                 return Json(200, new { token = token });
             }

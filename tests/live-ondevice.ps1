@@ -1,34 +1,46 @@
 # LIVE: real Gemini Nano classification through the companion while the helper plays the synthetic meeting.
 # Needs: trial.ps1 -Enable -Transcriber synthetic -ChromeProfile D:\AI\chrome-companion, helper running,
 # Gemini Nano already downloaded in that profile (first run: the page's Start click downloads it).
-# 1) starts a meeting only to read the pairing code from the popup, stops it; 2) opens the companion in the
-# dedicated profile and pairs; 3) after "on_device_ready", runs the synthetic meeting; 4) prints every decision.
+# State-aware (tests\_helper.ps1): 1) a short setup meeting only to read the pairing code from the popup;
+# 2) companion pairs and must reach on_device_ready (else the run stops with the failing stage);
+# 3) the synthetic meeting runs; 4) every decision is printed.
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -Name K -Namespace LiveOD -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);'
-function Send-CtrlAltM { foreach ($k in 0x11, 0x12, 0x4D) { [LiveOD.K]::keybd_event($k, 0, 0, [UIntPtr]::Zero) }; foreach ($k in 0x4D, 0x12, 0x11) { [LiveOD.K]::keybd_event($k, 0, 2, [UIntPtr]::Zero) } }
-$log = Join-Path $env:LOCALAPPDATA 'clcx\clcx.log'
-function Read-NewLog($from) { $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite'); $fs.Seek($from, 'Begin') | Out-Null; $t = [IO.StreamReader]::new($fs).ReadToEnd(); $fs.Dispose(); $t }
-function Remove-Transcripts($text) { foreach ($m in [regex]::Matches($text, 'stopped, transcript: (.+?\.txt)')) { $p = $m.Groups[1].Value; Remove-Item $p, ([IO.Path]::ChangeExtension($p, '.md')) -ErrorAction SilentlyContinue }; Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*transcript*' } | ForEach-Object { $_.CloseMainWindow() | Out-Null } }
-$mark = (Get-Item $log).Length
-
-Send-CtrlAltM; Start-Sleep 3
-$panel = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Meeting Supporter (trial)'))
-$txt = ($panel.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | '
-$code = [regex]::Match($txt, 'pair code (\d{6})').Groups[1].Value
-Send-CtrlAltM; Start-Sleep 4
-if ($code.Length -ne 6) { throw 'pairing code not found in the popup' }
-
-$companion = Join-Path (Split-Path $PSScriptRoot -Parent) 'companion'
-$job = Start-Job -ScriptBlock { param($dir, $c) Set-Location $dir; node test\live-ondevice.mjs 47613 $c D:\AI\chrome-companion 8 2>&1 } -ArgumentList $companion, $code
-$ready = $false
-for ($i = 0; $i -lt 90 -and -not $ready; $i++) { Start-Sleep 2; $ready = (Read-NewLog $mark) -match 'classifier on_device_ready'; if ($job.State -ne 'Running') { break } }
-Write-Host "companion on-device ready: $ready"
-if ($ready) { Send-CtrlAltM; Start-Sleep 150; Send-CtrlAltM }
-Wait-Job $job -Timeout 300 | Out-Null
-Receive-Job $job
-Remove-Job $job -Force
-Start-Sleep 4
-$new = Read-NewLog $mark
-$new -split "`n" | Where-Object { $_ -match 'companion (event|: classifier)|file search|rules_fallback' }
-Remove-Transcripts $new
+. (Join-Path $PSScriptRoot '_helper.ps1')
+$root = Split-Path $PSScriptRoot -Parent
+$work = Join-Path $PSScriptRoot '.work\ondevice'; New-Item -ItemType Directory -Force $work | Out-Null
+Remove-Item "$work\companion.*" -ErrorAction SilentlyContinue
+$runMark = Get-LogMark; $job = $null
+try {
+    $null = Assert-HelperReady 'synthetic'
+    Reset-Meeting
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ((Get-HelperState).companionConnected -and $sw.Elapsed.TotalSeconds -lt 60) { Start-Sleep 1 }
+    $m = Start-Meeting
+    $code = Get-PairCode $m
+    Stop-Meeting
+    $job = Start-Job -ScriptBlock { param($dir, $c, $w) Set-Location $dir; node test\acoustic-companion.mjs 47613 $c D:\AI\chrome-companion $w --no-teleprompter 2>&1 } -ArgumentList (Join-Path $root 'companion'), $code, $work
+    $sw.Restart()
+    while (-not (Test-Path "$work\companion.ready") -and -not (Test-Path "$work\companion.failed") -and $job.State -eq 'Running' -and $sw.Elapsed.TotalSeconds -lt 260) { Start-Sleep 1 }
+    if (-not (Test-Path "$work\companion.ready")) {
+        Receive-Job $job -ErrorAction SilentlyContinue | Out-Host
+        if (Test-Path "$work\companion.failed") { Get-Content "$work\companion.failed" | Out-Host }
+        throw 'HARNESS: companion did not reach on-device readiness.'
+    }
+    $null = Wait-OnDeviceReady 30
+    Write-Host "companion on-device ready: $((Get-Content "$work\companion.ready" -Raw | ConvertFrom-Json).diag.stages | ForEach-Object { "$($_.stage) $($_.ms)ms" })"
+    $m = Start-Meeting
+    Start-Sleep 150
+    Stop-Meeting
+    '' | Set-Content "$work\companion.done"
+    Wait-Job $job -Timeout 60 | Out-Null
+    $c = Get-Content "$work\companion.json" -Raw | ConvertFrom-Json
+    $c.log | Out-Host
+    "latency: $($c.latency)"; "external hosts: $($c.externalHosts -join ', ')"
+    (Read-LogSince $m.LogMark) -split "`n" | Where-Object { $_ -match 'companion event|file search|rules_fallback' } | Out-Host
+}
+finally {
+    if (-not (Test-Path "$work\companion.done")) { '' | Set-Content "$work\companion.done" }
+    try { Reset-Meeting } catch { Write-Warning $_ }
+    if ($job) { Wait-Job $job -Timeout 30 | Out-Null; Remove-Job $job -Force }
+    Remove-TestTranscripts (Read-LogSince $runMark)
+}

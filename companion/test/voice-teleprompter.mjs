@@ -45,15 +45,21 @@ while (Date.now() - t0 < Number(maxSec) * 1000) {
 }
 const data = await page.evaluate(() => ({ posLog: window.__posLog, heard: window.__heard, voice: window.__voice, paragraphs: window.__tp.tracker.paragraphs, words: window.__tp.tracker.words.map((w) => w.text), final: window.__tp.tracker.pos }));
 await ctx.close();
-// Per paragraph: lag from the end of the reader's speech burst that finished it to the highlight reaching its end.
+// Per paragraph: how it was followed. "followed" = share of its words the highlight actually stood on; a paragraph
+// is "skipped" when the highlight jumped over it (it never stood inside). Crossing a paragraph is not following it.
 const res = data.paragraphs.map((p, i) => {
+  const inside = new Set(data.posLog.filter((m) => m.pos > p.start && m.pos <= p.end).map((m) => m.pos));
+  const n = p.end - p.start + 1;
   const reach = data.posLog.find((m) => m.pos >= p.end + 1);
-  if (!reach) return { para: i, reached: false };
-  const burst = [...data.voice].filter((v) => v.off && v.off <= reach.t).at(-1);
   const firstMove = data.posLog.find((m) => m.pos > p.start && m.pos <= p.end + 1);
+  const burst = reach ? [...data.voice].filter((v) => v.off && v.off <= reach.t).at(-1) : null;
   const burstOn = firstMove ? [...data.voice].filter((v) => v.on <= firstMove.t).at(-1) : null;
-  return { para: i, reached: true, endLagMs: burst ? reach.t - burst.off : null, startLagMs: burstOn && firstMove ? firstMove.t - burstOn.on : null };
+  const followed = +(inside.size / Math.max(1, n - 1)).toFixed(2);
+  return { para: i, words: n, positionsInside: inside.size, followed, verdict: !reach ? 'not reached' : inside.size === 0 ? 'skipped (jumped over)' : followed < 0.3 ? 'crossed, barely followed' : 'followed',
+    endLagMs: burst && reach ? reach.t - burst.off : null, startLagMs: burstOn && firstMove ? firstMove.t - burstOn.on : null };
 });
-const out = { kind: 'LIVE HUMAN VOICE, real microphone', paragraphs: res, final: data.final, total: data.words.length, voiceBursts: data.voice.length, raw: data };
+// A jump of more than 8 words in one step: where from, where to, and the recognized text that caused it.
+const jumps = data.posLog.map((m, k) => ({ m, prev: k ? data.posLog[k - 1].pos : 0 })).filter((x) => x.m.pos - x.prev > 8)
+  .map((x) => ({ from: x.prev, to: x.m.pos, fromPara: data.paragraphs.findIndex((p) => x.prev >= p.start && x.prev <= p.end + 1), toPara: x.m.para }));const out = { kind: 'LIVE HUMAN VOICE, real microphone', paragraphs: res, jumps, final: data.final, total: data.words.length, voiceBursts: data.voice.length, raw: data };
 writeFileSync(outPath, JSON.stringify(out, null, 2));
 console.log(JSON.stringify({ ...out, raw: undefined }, null, 1));

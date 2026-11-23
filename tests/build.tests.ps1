@@ -10,7 +10,7 @@ $refs = 'System.Windows.Forms', 'System.Windows.Forms.Primitives', 'System.Drawi
         'System.ComponentModel.Primitives', 'System.Diagnostics.Process', 'System.Text.RegularExpressions', 'System.Collections',
         'System.Threading', 'System.Threading.Thread', 'System.Runtime.InteropServices', 'System.Private.Windows.Core', 'System.Text.Encoding.Extensions', 'System.Runtime', 'System.Threading.Tasks', 'System.Memory',
         'System.Collections.Concurrent', 'System.Net.Http', 'System.Net.Primitives', 'System.Text.Json', 'System.Private.Windows.GdiPlus', 'System.Linq', 'System.ComponentModel',
-        'System.Net.Sockets', 'System.Security.Cryptography', 'System.IO.FileSystem.Watcher'
+        'System.Net.Sockets', 'System.Security.Cryptography', 'System.IO.FileSystem.Watcher', 'System.Threading.ThreadPool'
 $refs = $refs | Where-Object { try { [void][System.Reflection.Assembly]::Load($_); $true } catch { $false } }
 $work = Join-Path $PSScriptRoot '.work'; New-Item -ItemType Directory -Force $work | Out-Null
 $main = Join-Path $work 'ClcxHelper.cs'; Set-Content $main $source -Encoding utf8
