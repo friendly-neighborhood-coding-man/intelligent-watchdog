@@ -5,9 +5,10 @@ import { initializeApp } from 'firebase/app';
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource } from 'firebase/ai';
 import { intentSchema, toJsonSchema, SYSTEM_PROMPT, buildPrompt, parseIntent, onDeviceApiPresent } from './classifier.js';
 import { renderWeb, runWebSearch, ensureAppCheck } from './web.js';
+import { needsOnDeviceInference } from './preflight.js';
 
 const $ = (id) => document.getElementById(id);
-const state = { token: null, after: 0, model: null, ai: null, app: null, running: false, stats: [], initMs: -1, cloudEnabled: false, config: null };
+const state = { token: null, after: 0, model: null, ai: null, app: null, running: false, stats: [], initMs: -1, cloudEnabled: false, config: null, preflightSkipped: 0 };
 const CREATE_OPTIONS = {
   expectedInputs: [{ type: 'text', languages: ['en'] }],
   expectedOutputs: [{ type: 'text', languages: ['en'] }],
@@ -132,7 +133,7 @@ async function classify(ev, timeoutMs = 20000) {
   const parsed = parseIntent(text);
   state.stats.push(ms); if (state.stats.length > 50) state.stats.shift();
   const sorted = [...state.stats].sort((x, y) => x - y);
-  $('latency').textContent = `${sorted.length} calls, median ${sorted[Math.floor(sorted.length / 2)]} ms, last ${ms} ms`;
+  $('latency').textContent = `${sorted.length} calls, median ${sorted[Math.floor(sorted.length / 2)]} ms, last ${ms} ms; ${state.preflightSkipped} local preflight skips`;
   return { ...parsed, raw: text, ms };
 }
 
@@ -155,6 +156,22 @@ async function runLoop(onDevice) {
     for (const ev of data.events || []) {
       state.after = Math.max(state.after, ev.id);
       if (!onDevice) continue;
+      // Existing Windows policy requires an explicit request cue before any action.
+      // For lines without even a possible cue, a Nano call cannot yield an allowed
+      // action. Process them as deterministic NO_ACTION without local model inference.
+      if (!needsOnDeviceInference(ev.text)) {
+        try {
+          await api('/api/classification', {
+            eventId: ev.id, source: 'rules_fallback', latencyMs: 0,
+            result: '{"action":"NO_ACTION","query":""}',
+          });
+          state.preflightSkipped++;
+          log('#' + ev.id + ' NO_ACTION (local preflight, Nano skipped)', 'quiet');
+        } catch (e) {
+          log('Event ' + ev.id + ': preflight acknowledgement failed (' + e.message + ')', 'bad');
+        }
+        continue;
+      }
       let c;
       try { c = await classify(ev); }
       catch (e) {
