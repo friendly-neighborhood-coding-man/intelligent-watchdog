@@ -786,6 +786,92 @@ namespace Watchdog
         }
     }
 
+    // ---------------------------------------------------------------- pause-aware chunking (experiment)
+    // Speech/silence per 100 ms window of 16 kHz mono audio, with an adaptive noise floor so steady background
+    // noise (fans, line hiss) counts as silence. Pure and deterministic: the helper's AudioSource feeds it live,
+    // tests and the offline chunking simulator feed it recorded audio.
+    public class LevelTracker
+    {
+        public const int Window = 1600;                 // 100 ms at 16 kHz
+        public const int FloorWindows = 80;             // noise floor = quietest 100 ms window of the last 8 s
+        public double AbsThreshold = 0.006;             // same absolute level HasSpeech() uses
+        public double FloorFactor = 3.0;                // loud = above 3x the noise floor
+        public double Floor = 0.003;
+        readonly double[] recent = new double[FloorWindows];
+        int filled = FloorWindows, next;                // starts full of the default floor; real windows replace it over 8 s
+        public LevelTracker() { for (int i = 0; i < FloorWindows; i++) recent[i] = Floor; }
+        double sum; int count;
+        public long Windows, LoudWindows;
+        public bool LastLoud;
+        public double LastRms;
+
+        // Returns true when a window completed (then LastLoud/LastRms are fresh).
+        // Minimum statistics: steady noise (fan, hiss, line noise) sets the floor within seconds, while real speech
+        // always has quieter gaps (breaths, word boundaries) inside 8 s, so it cannot raise the floor to its own level.
+        public bool Add(float v)
+        {
+            sum += v * v; count++;
+            if (count < Window) return false;
+            double rms = Math.Sqrt(sum / count); sum = 0; count = 0;
+            recent[next] = rms; next = (next + 1) % FloorWindows; if (filled < FloorWindows) filled++;
+            double min = double.MaxValue; for (int i = 0; i < filled; i++) if (recent[i] < min) min = recent[i];
+            Floor = min;
+            bool loud = rms > Math.Max(AbsThreshold, FloorFactor * Floor);
+            LastLoud = loud; LastRms = rms; Windows++; if (loud) LoudWindows++;
+            return true;
+        }
+    }
+    public static class PauseChunker
+    {
+        public const string Max = "max", Pause = "pause", None = "";
+        // Cut when the chunk has reached maxSec, or when it is at least minSec long, holds at least
+        // minSpeechMs of speech, and every source has been silent for pauseMs. Cutting only inside silence means
+        // no word is split; the cap is the only cut that can land inside speech (same as fixed chunks).
+        public static string Decide(double elapsedSec, double minSec, double maxSec, double speechMsInChunk, double silentMsAllSources, double pauseMs, double minSpeechMs = 300)
+        {
+            if (elapsedSec >= maxSec) return Max;
+            if (elapsedSec >= minSec && speechMsInChunk >= minSpeechMs && silentMsAllSources >= pauseMs) return Pause;
+            return None;
+        }
+    }
+
+    // Offline replay of the helper's chunking decisions on recorded audio (one 100 ms tick at a time, like the
+    // helper's 100 ms timer). Used by tests\chunk-sim.ps1 to compare fixed and pause-aware chunking on identical audio.
+    public class SimChunk { public int Start, End; public string Reason; public double StartSec { get { return Start / 16000.0; } } public double EndSec { get { return End / 16000.0; } } }
+
+    public static class ChunkSimulator
+    {
+        public static List<SimChunk> Plan(float[] samples, string mode, double minSec, double maxSec, double pauseMs, double minSpeechMs = 300)
+        {
+            var chunks = new List<SimChunk>();
+            var lt = new LevelTracker();
+            int start = 0, loudInChunk = 0, w = LevelTracker.Window;
+            double lastLoudEndMs = 0;
+            for (int i = 0; i + w <= samples.Length; i += w)
+            {
+                for (int j = i; j < i + w; j++) lt.Add(samples[j]);
+                int end = i + w;
+                double nowMs = end / 16.0;
+                if (lt.LastLoud) { loudInChunk++; lastLoudEndMs = nowMs; }
+                double elapsed = (end - start) / 16000.0;
+                string r = mode == "pause"
+                    ? PauseChunker.Decide(elapsed, minSec, maxSec, loudInChunk * 100.0, nowMs - lastLoudEndMs, pauseMs, minSpeechMs)
+                    : (elapsed >= maxSec ? PauseChunker.Max : PauseChunker.None);
+                if (r.Length > 0) { chunks.Add(new SimChunk { Start = start, End = end, Reason = r }); start = end; loudInChunk = 0; }
+            }
+            if (start < samples.Length) chunks.Add(new SimChunk { Start = start, End = samples.Length, Reason = "stop" });
+            return chunks;
+        }
+
+        // Same rule as the helper's HasSpeech(): count 100 ms windows above 0.006 RMS.
+        public static int LoudWindows(float[] s, int start, int end)
+        {
+            int loud = 0;
+            for (int i = start; i + 1600 <= end; i += 1600) { double e = 0; for (int j = i; j < i + 1600; j++) e += s[j] * s[j]; if (Math.Sqrt(e / 1600) > 0.006) loud++; }
+            return loud;
+        }
+    }
+
     // ---------------------------------------------------------------- loopback bridge to the Chrome companion
     public class BridgeEvent { public long Id; public string Speaker; public string Text; public string Context; public DateTime At; }
 

@@ -26,13 +26,19 @@ $pb = New-Object System.Speech.Synthesis.PromptBuilder
 $i = 0
 foreach ($l in $lines) {
     if ($l -match '^\[pause (\d+)\]$') { $pb.AppendBreak([TimeSpan]::FromSeconds([int]$Matches[1])); continue }
-    $pb.AppendBookmark("start:$i"); $pb.AppendText($l); $pb.AppendBookmark("end:$i"); $pb.AppendBreak([TimeSpan]::FromMilliseconds($GapMs)); $i++
+    # Inline "{pause NNN}" inserts NNN ms of silence inside an utterance (pauses within a sentence).
+    $pb.AppendBookmark("start:$i")
+    foreach ($part in [regex]::Split($l, '(\{pause \d+\})')) {
+        if ($part -match '^\{pause (\d+)\}$') { $pb.AppendBreak([TimeSpan]::FromMilliseconds([int]$Matches[1])) }
+        elseif ($part.Trim()) { $pb.AppendText($part) }
+    }
+    $pb.AppendBookmark("end:$i"); $pb.AppendBreak([TimeSpan]::FromMilliseconds($GapMs)); $i++
 }
 $s.SetOutputToWaveFile("$Out.wav")
 $s.Speak($pb)
 $s.Dispose()
 $utt = @(); $cur = $null; $idx = -1
-$texts = @($lines | Where-Object { $_ -notmatch '^\[pause \d+\]$' })
+$texts = @($lines | Where-Object { $_ -notmatch '^\[pause \d+\]$' } | ForEach-Object { ($_ -replace '\{pause \d+\}', '') -replace '\s+', ' ' })
 foreach ($e in $t.Log) {
     $f = $e -split "`t"
     if ($f[0] -eq 'B' -and $f[2] -like 'start:*') { $idx = [int]$f[2].Substring(6); $cur = [ordered]@{ line = $idx; text = [string]$texts[$idx]; startMs = [long]$f[1]; endMs = 0; words = @() } }

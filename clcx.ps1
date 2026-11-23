@@ -78,6 +78,9 @@ public class ClcxHelper : NativeWindow, IDisposable
     public string Transcriber = "groq", GroqKey, GroqModel = "whisper-large-v3-turbo";
     public string FfmpegExe, WhisperModel, MeetingEffort, MeetingInstruction, MeetingNotesDir, MeetingKey = "M";
     public int MeetingChunkSec = 30, MeetingShotSec = 60, MeetingAssistSec = 90;
+    // Trial experiment: "fixed" (default, unchanged behaviour) or "pause" (cut at speech pauses, MeetingChunkSec cap).
+    public string ChunkMode = "fixed";
+    public double PauseMs = 700, MinChunkSec = 3, MinSpeechMs = 300;
     public uint MeetingVk = 0x4D;
     MeetingAssist meeting;
     NotifyIcon tray;
@@ -239,7 +242,8 @@ public class ClcxHelper : NativeWindow, IDisposable
         {
             var sw = Stopwatch.StartNew();
             var hits = Files != null ? Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
-            Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits, card at " + DateTime.Now.ToString("HH:mm:ss.fff"));
+            // Index id of the top hit (not its name or path) so tests can check the right file was offered.
+            Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits, top " + (hits.Count > 0 ? hits[0].File.Id : "-") + ", card at " + DateTime.Now.ToString("HH:mm:ss.fff"));
             if (hits.Count > 0) uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null);   // nothing found: stay silent
         }
         else if (!d.Allowed && d.Reason == "cloud_disabled")
@@ -604,6 +608,13 @@ public class AudioSource
     // resampler state
     int srcRate = 48000; long phase; double sum; int count;
     byte[] outBuf = new byte[0];
+    // Pause-aware chunking (Trial experiment): speech/silence per 100 ms. Wall-clock based, because loopback
+    // capture delivers no packets at all while nothing is playing.
+    readonly Watchdog.LevelTracker level = new Watchdog.LevelTracker();
+    long lastLoudTicks = DateTime.UtcNow.Ticks;
+    int loudWindowsInChunk;
+    public double SilentMs { get { return (DateTime.UtcNow.Ticks - Interlocked.Read(ref lastLoudTicks)) / 10000.0; } }
+    public double SpeechMsInChunk { get { return Volatile.Read(ref loudWindowsInChunk) * 100.0; } }
 
     public AudioSource(string name, bool loopback) { Name = name; this.loopback = loopback; }
 
@@ -628,6 +639,7 @@ public class AudioSource
             fs = nextPath == null ? null : new FileStream(nextPath, FileMode.Create, FileAccess.Write, FileShare.Read);
             written = 0;
             chunkClock.Restart();
+            Volatile.Write(ref loudWindowsInChunk, 0);
         }
     }
 
@@ -725,6 +737,7 @@ public class AudioSource
                 float v = (float)(sum / count);
                 sum = 0; count = 0;
                 if (outN < outMax) { BitConverter.TryWriteBytes(new Span<byte>(outBuf, outN * 4, 4), v); outN++; }
+                if (level.Add(v) && level.LastLoud) { Interlocked.Exchange(ref lastLoudTicks, DateTime.UtcNow.Ticks); Interlocked.Increment(ref loudWindowsInChunk); }
             }
         }
         lock (gate) { if (fs != null) { fs.Write(outBuf, 0, outN * 4); written += outN; } }
@@ -811,7 +824,16 @@ public class MeetingAssist
             chunkNo = 1; chunkStartSec = 0;
             them.Start(ChunkPath("them", chunkNo));
             me.Start(ChunkPath("me", chunkNo));
-            chunkTimer = MakeTimer(host.MeetingChunkSec, Rotate);
+            if (host.ChunkMode == "pause")
+            {
+                // Experiment: cut at speech pauses (all sources quiet for PauseMs), never before MinChunkSec,
+                // always at the MeetingChunkSec cap. One worker thread still runs Whisper one chunk at a time.
+                chunkTimer = new System.Windows.Forms.Timer { Interval = 100 };
+                chunkTimer.Tick += (s, e) => CheckPauseCut();
+                chunkTimer.Start();
+                host.Log("  chunking: pause-aware (pause " + host.PauseMs + " ms, min chunk " + host.MinChunkSec + " s, min speech " + host.MinSpeechMs + " ms, cap " + host.MeetingChunkSec + " s)");
+            }
+            else { chunkTimer = MakeTimer(host.MeetingChunkSec, Rotate); host.Log("  chunking: fixed " + host.MeetingChunkSec + " s"); }
         }
         clockTimer = MakeTimer(1, UpdateStatus);
     }
@@ -925,6 +947,17 @@ public class MeetingAssist
         panel.SetStatus("Listening " + Elapsed() + (assistBusy ? "   thinking..." : "") + (work.Count > 1 ? "   transcribing..." : ""));
     }
 
+    string cutReason = "timer";
+
+    void CheckPauseCut()
+    {
+        if (them == null || stopping) return;
+        double elapsed = (DateTime.Now - started).TotalSeconds - chunkStartSec;
+        string r = Watchdog.PauseChunker.Decide(elapsed, host.MinChunkSec, host.MeetingChunkSec,
+            Math.Max(them.SpeechMsInChunk, me.SpeechMsInChunk), Math.Min(them.SilentMs, me.SilentMs), host.PauseMs, host.MinSpeechMs);
+        if (r.Length > 0) { cutReason = r; Rotate(); }
+    }
+
     void Rotate()
     {
         if (them == null) return;
@@ -934,7 +967,10 @@ public class MeetingAssist
         string nt = stopping ? null : ChunkPath("them", chunkNo), nm = stopping ? null : ChunkPath("me", chunkNo);
         them.Rotate(nt); me.Rotate(nm);
         string pt = ChunkPath("them", n), pm = ChunkPath("me", n);
-        work.Add(() => TranscribeChunk(pt, pm, startSec));
+        double enqueued = (DateTime.Now - started).TotalSeconds;
+        work.Add(() => { if (host.Trial) host.Log("  chunk " + n + " starts transcription after " + ((DateTime.Now - started).TotalSeconds - enqueued).ToString("0.00") + " s in queue"); TranscribeChunk(pt, pm, startSec); });
+        if (host.Trial) host.Log("  rotate chunk " + n + ": " + (chunkStartSec - startSec).ToString("0.00") + " s (" + cutReason + "), queue " + work.Count);
+        cutReason = "timer";
     }
 
     void TranscribeChunk(string themPath, string mePath, double startSec)
@@ -1205,6 +1241,7 @@ public class MeetingAssist
         foreach (var t in new[] { chunkTimer, shotTimer, assistTimer, clockTimer }) if (t != null) t.Stop();
         if (tpanel != null) tpanel.SetElapsed(Elapsed(), true);
         else panel.SetStatus("Stopping: finishing the transcript and writing notes...");
+        cutReason = "stop";
         Rotate();
         if (them != null) { them.Stop(); me.Stop(); }
         work.Add(host.Trial ? (Action)FinishTrial : WriteNotes);
@@ -1388,6 +1425,11 @@ if ($Trial) {
     $h.Transcriber = if ($Trial.transcriber) { [string]$Trial.transcriber } else { 'local' }
     if ($Trial.whisperModel) { $h.WhisperModel = [Environment]::ExpandEnvironmentVariables([string]$Trial.whisperModel) }
     if ($Trial.chunkSec) { $h.MeetingChunkSec = [int]$Trial.chunkSec }
+    # Experiment (pause-aware chunking). Default "fixed" keeps the V0.2 behaviour; chunkSec is the cap in "pause" mode.
+    if ($Trial.chunkMode) { $h.ChunkMode = [string]$Trial.chunkMode }
+    if ($Trial.pauseMs) { $h.PauseMs = [double]$Trial.pauseMs }
+    if ($Trial.minChunkSec) { $h.MinChunkSec = [double]$Trial.minChunkSec }
+    if ($Trial.minSpeechMs) { $h.MinSpeechMs = [double]$Trial.minSpeechMs }
     $h.SyntheticFixture = if ($Trial.syntheticFixture) { [string]$Trial.syntheticFixture } else { Join-Path $PSScriptRoot 'tests\fixtures\synthetic-meeting.txt' }
     if ($Trial.syntheticSpeed) { $h.SyntheticSpeed = [double]$Trial.syntheticSpeed }
     $h.LogPrivateText = [bool]$Trial.logPrivateText

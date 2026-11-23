@@ -90,7 +90,7 @@ try {
 
     # 5. Results.
     $new = Read-LogSince $m.LogMark
-    $cards = [regex]::Matches($new, 'file search \d+ ms, (\d+) hits, card at (\d\d:\d\d:\d\d\.\d{3})') | ForEach-Object { [pscustomobject]@{ hits = [int]$_.Groups[1].Value; at = [datetime]::ParseExact($_.Groups[2].Value, 'HH:mm:ss.fff', $null) } }
+    $cards = [regex]::Matches($new, 'file search \d+ ms, (\d+) hits, (?:top \S+, )?card at (\d\d:\d\d:\d\d\.\d{3})') | ForEach-Object { [pscustomobject]@{ hits = [int]$_.Groups[1].Value; at = [datetime]::ParseExact($_.Groups[2].Value, 'HH:mm:ss.fff', $null) } }
     $req = @(
         @{ name = 'Q3 budget report'; idx = [array]::IndexOf($lines, 'Could you pull up the Q3 budget report?') },
         @{ name = 'presentation from Friday'; idx = [array]::IndexOf($lines, ($lines | Where-Object { $_ -like '*presentation from Friday*' })) }

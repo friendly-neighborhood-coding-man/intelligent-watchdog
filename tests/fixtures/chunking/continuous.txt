@@ -1,0 +1,4 @@
+# Continuous speech without pauses longer than a breath for well over 15 seconds. Fictional.
+# expect: Q3 Budget Report.csv
+# request: could you pull up the q3 budget report => Q3 Budget Report.csv
+so what we are seeing across the portfolio is that the enterprise renewals came in a little stronger than we planned while the mid market segment stayed roughly flat and the new logo pipeline is building slowly but steadily which means the second half should look healthier than the first half as long as the energy costs do not move against us again and the hiring plan stays on schedule so could you pull up the Q3 budget report so we can check the cost lines while I keep going through the rest of the regional numbers and the operating expenses for the platform team

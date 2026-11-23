@@ -1,0 +1,16 @@
+# Short utterances with normal gaps. Fictional.
+# expect: Vendor contract summary.md | Hiring plan 2027.html
+# request: open the vendor contract => Vendor contract summary.md
+# request: show me the hiring plan => Hiring plan 2027.html
+Yes.
+Okay.
+Sounds good.
+Agreed.
+Right.
+Open the vendor contract.
+Thanks.
+Next one.
+Show me the hiring plan.
+Perfect.
+Got it.
+Moving on.

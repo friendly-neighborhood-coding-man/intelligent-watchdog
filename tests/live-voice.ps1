@@ -83,7 +83,7 @@ if ($Part -in 'meeting', 'both') {
         $new = Read-LogSince $m.LogMark
         $tx = [regex]::Match($new, 'stopped, transcript: (.+?\.txt)').Groups[1].Value
         $lines = if ($tx -and (Test-Path $tx)) { Get-Content $tx | Where-Object { $_ -match '^\[' } } else { @() }
-        $cards = [regex]::Matches($new, 'file search \d+ ms, (\d+) hits, card at (\d\d:\d\d:\d\d\.\d{3})') | ForEach-Object { $_.Groups[2].Value }
+        $cards = [regex]::Matches($new, 'file search \d+ ms, (\d+) hits, (?:top \S+, )?card at (\d\d:\d\d:\d\d\.\d{3})') | ForEach-Object { $_.Groups[2].Value }
         $out = [ordered]@{ kind = 'LIVE HUMAN VOICE, real microphone'; prompts = $prompts; transcript = $lines; cardsAt = $cards
             diagnostics = ($new -split "`n" | Where-Object { $_ -match '  chunk |whisper|companion event|file search|rules_fallback|bridge' }); resources = (Import-Csv "$work\resources.csv") }
         $out | ConvertTo-Json -Depth 5 | Set-Content "$work\meeting.json"

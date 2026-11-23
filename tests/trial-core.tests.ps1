@@ -258,6 +258,35 @@ $ext = (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Silentl
 Assert-That (-not $ext) 'bridge: port released after dispose'
 Assert-That (-not ($logLines | ? { $_ -match 'Q3 budget report' })) 'bridge: raw meeting text is not logged by default'
 
+# ------------------------------------------------------------------ pause-aware chunking (experiment)
+Write-Host 'F. Pause-aware chunking'
+function Feed([Watchdog.LevelTracker]$lt, [double]$amp, [double]$sec, [int]$seed = 1) {
+    $rnd = [Random]::new($seed); $loud = 0; $n = [int]($sec * 16000)
+    for ($i = 0; $i -lt $n; $i++) { $v = if ($amp -gt 0) { [float]($amp * [Math]::Sin($i * 0.18) * (0.6 + 0.4 * $rnd.NextDouble())) } else { 0 }; if ($lt.Add($v) -and $lt.LastLoud) { $loud++ } }
+    $loud
+}
+function Feed-Noise([Watchdog.LevelTracker]$lt, [double]$amp, [double]$sec, [int]$seed = 2) {
+    $rnd = [Random]::new($seed); $loud = 0; $n = [int]($sec * 16000)
+    for ($i = 0; $i -lt $n; $i++) { if ($lt.Add([float]($amp * (2 * $rnd.NextDouble() - 1))) -and $lt.LastLoud) { $loud++ } }
+    $loud
+}
+$lt = [Watchdog.LevelTracker]::new()
+Assert-That ((Feed $lt 0.1 1.0) -eq 10) 'level: 1 s of speech-level audio = 10 loud windows'
+Assert-That ((Feed $lt 0 1.0) -eq 0) 'level: digital silence = no loud windows'
+$lt = [Watchdog.LevelTracker]::new()
+$null = Feed-Noise $lt 0.02 9.0     # steady room/line noise above the absolute threshold; the floor window is 8 s
+$noiseLoud = Feed-Noise $lt 0.02 2.0 7
+Assert-That ($noiseLoud -le 2) "level: steady noise is learned as the floor and stops counting as speech ($noiseLoud loud of 20)"
+Assert-That ((Feed $lt 0.15 1.0) -ge 9) 'level: speech over the noise floor is still detected'
+$d = [Watchdog.PauseChunker]
+Assert-That ($d::Decide(15.0, 3, 15, 0, 0, 700) -eq 'max') 'cut: the 15 s cap always cuts (continuous speech, no pause)'
+Assert-That ($d::Decide(4.0, 3, 15, 2000, 800, 700) -eq 'pause') 'cut: pause of 800 ms after 2 s speech, 4 s chunk -> cut at the pause'
+Assert-That ($d::Decide(4.0, 3, 15, 2000, 500, 700) -eq '') 'cut: a 500 ms pause inside a sentence does not cut'
+Assert-That ($d::Decide(2.0, 3, 15, 1500, 900, 700) -eq '') 'cut: never before the minimum chunk length (3 s)'
+Assert-That ($d::Decide(2.0, 1.5, 15, 1500, 900, 700) -eq 'pause') 'cut: minimum 1.5 s allows an earlier cut'
+Assert-That ($d::Decide(6.0, 5, 15, 3000, 900, 700) -eq 'pause' -and $d::Decide(4.9, 5, 15, 3000, 900, 700) -eq '') 'cut: minimum 5 s respected'
+Assert-That ($d::Decide(9.0, 3, 15, 100, 5000, 700) -eq '') 'cut: silence/noise alone (100 ms "speech") does not cut; waits for the cap'
+Assert-That ($d::Decide(5.0, 3, 15, 2000, 900, 700) -eq 'pause' -and $d::Decide(5.0, 3, 15, 2000, 650, 700) -eq '') 'cut: needs every source silent (the quieter-silence of the two decides)'
 Write-Host ("measurements: index {0} files in {1} ms at start; search {2} ms average" -f 6, $initMs, $searchMs)
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 Complete-Tests 'trial-core'

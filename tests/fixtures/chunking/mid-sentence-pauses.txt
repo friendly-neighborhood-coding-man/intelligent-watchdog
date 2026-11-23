@@ -1,0 +1,11 @@
+# Pauses inside sentences (400 to 900 ms), the hard case for pause cutting. Fictional.
+# expect: Q3 Budget Report.csv | Client kickoff presentation.html | Team offsite agenda.md
+# request: could you pull up the q3 budget report => Q3 Budget Report.csv
+# request: and where did i save the presentation from friday => Client kickoff presentation.html
+# request: can you open the team offsite agenda => Team offsite agenda.md
+So the numbers {pause 500} came in a little above plan this quarter.
+Could you pull up {pause 600} the Q3 budget report?
+And where did I save {pause 900} the presentation from Friday?
+I think we should {pause 400} look at the hiring plan {pause 700} before we decide.
+Can you open {pause 800} the team offsite agenda?
+That covers everything {pause 500} for today.

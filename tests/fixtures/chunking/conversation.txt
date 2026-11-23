@@ -1,0 +1,21 @@
+# Ordinary conversation (the V0.1/V0.2 benchmark meeting). Fictional.
+# expect: Q3 Budget Report.csv | Client kickoff presentation.html
+# request: could you pull up the q3 budget report => Q3 Budget Report.csv
+# request: where did i save the presentation from friday => Client kickoff presentation.html
+# request: could you pull up the q3 budget report again => SUPPRESSED
+Good morning, everyone.
+Morning. Thanks for joining on short notice.
+Let's review last quarter's performance.
+Sure. Revenue came in a little above plan, and costs were flat.
+The report was really well received by the board.
+Could you pull up the Q3 budget report?
+Give me a second, I'm looking for it.
+Thanks. While you do that, where did I save the presentation from Friday?
+I think it's in the shared decks folder.
+Can we find the latest IEA electricity forecast?
+Good idea, that would help with the energy cost line.
+Thank you, let's move to the next slide.
+This slide shows the hiring plan for next year.
+Could you pull up the Q3 budget report again?
+It's on screen now.
+Great. Let's wrap up and follow up by email.
