@@ -1,6 +1,6 @@
 # Turns the Meeting Supporter Trial V0.1 on or off and shows what it needs.
 #   pwsh -File trial.ps1 -Status
-#   pwsh -File trial.ps1 -Enable [-Folder D:\Work,D:\OneDrive\Documents] [-Transcriber local|synthetic|groq] [-Model <path to ggml .bin>]
+#   pwsh -File trial.ps1 -Enable [-Folder D:\Work\Docs,D:\Work\Decks] [-Transcriber local|synthetic|groq] [-Model <path to ggml .bin>]
 #   pwsh -File trial.ps1 -Disable          (rollback: the original clcx meeting assist comes back)
 # Settings live in %LOCALAPPDATA%\clcx\trial.json, never in the repository. Restart the helper afterwards
 # (tray icon > Exit, then Start-ScheduledTask 'clcx helper').
