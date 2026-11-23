@@ -1,0 +1,18 @@
+# Rapid distinct requests (2 to 4 s apart), a reworded repeat, an ambiguous mention and a false-positive statement. Fictional.
+# expect: Q3 Budget Report.csv | Vendor contract summary.md | Hiring plan 2027.html | Team offsite agenda.md
+# request: could you pull up the q3 budget report => Q3 Budget Report.csv
+# request: also open the vendor contract => Vendor contract summary.md
+# request: and show me the hiring plan => Hiring plan 2027.html
+# request: can you pull up the budget report for q3 => SUPPRESSED
+# request: where is the team offsite agenda => Team offsite agenda.md
+# none: the vendor contract was signed last week
+# none: we might need the agenda at some point
+Let's get started.
+Could you pull up the Q3 budget report?
+Also open the vendor contract.
+And show me the hiring plan.
+The vendor contract was signed last week.
+We might need the agenda at some point.
+Can you pull up the budget report for Q3?
+Where is the team offsite agenda?
+Thanks, that's everything.

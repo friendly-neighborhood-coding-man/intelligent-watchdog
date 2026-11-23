@@ -287,6 +287,46 @@ Assert-That ($d::Decide(2.0, 1.5, 15, 1500, 900, 700) -eq 'pause') 'cut: minimum
 Assert-That ($d::Decide(6.0, 5, 15, 3000, 900, 700) -eq 'pause' -and $d::Decide(4.9, 5, 15, 3000, 900, 700) -eq '') 'cut: minimum 5 s respected'
 Assert-That ($d::Decide(9.0, 3, 15, 100, 5000, 700) -eq '') 'cut: silence/noise alone (100 ms "speech") does not cut; waits for the cap'
 Assert-That ($d::Decide(5.0, 3, 15, 2000, 900, 700) -eq 'pause' -and $d::Decide(5.0, 3, 15, 2000, 650, 700) -eq '') 'cut: needs every source silent (the quieter-silence of the two decides)'
+# ------------------------------------------------------------------ cooldown A/B (experiment)
+Write-Host 'G. File-action cooldown: A = global 8 s, B = same-query only'
+function Test-Seq([string]$scope, [object[]]$steps) {
+    $pol = [Watchdog.IntentPolicy]::new(); $pol.CooldownScope = $scope; $t0 = [datetime]'2026-01-01 10:00:00'; $id = 1000
+    foreach ($s in $steps) { $i = [Watchdog.Intent]::new(); $i.Action = $s.a; $i.Query = $s.q; $i.Source = 'on_device'; $i.EventId = $(if ($s.id) { $s.id } else { $id++ }); $pol.Evaluate($i, $s.t, $t0.AddSeconds($s.sec)) }
+}
+$rapid = @(
+    @{ a = 'LOCAL_FILE_SEARCH'; q = 'Q3 budget report'; t = 'Could you pull up the Q3 budget report?'; sec = 0 },
+    @{ a = 'LOCAL_FILE_SEARCH'; q = 'vendor contract'; t = 'And can you also open the vendor contract?'; sec = 3 })
+$A = @(Test-Seq 'global' $rapid); $B = @(Test-Seq 'same-query' $rapid)
+Assert-That ($A[1].Reason -eq 'cooldown') 'A: second distinct request 3 s later is blocked by the 8 s cooldown (current behaviour)'
+Assert-That ($B[0].Allowed -and $B[1].Allowed) 'B: two distinct requests 3 s apart are both eligible'
+$rep = @(
+    @{ a = 'LOCAL_FILE_SEARCH'; q = 'Q3 budget report'; t = 'Could you pull up the Q3 budget report?'; sec = 0 },
+    @{ a = 'LOCAL_FILE_SEARCH'; q = 'Q3 budget report'; t = 'Could you pull up the Q3 budget report?'; sec = 1 })
+$B = @(Test-Seq 'same-query' $rep)
+Assert-That ($B[1].Reason -eq 'duplicate_query') 'B: the same ASR segment arriving twice is suppressed'
+$B = @(Test-Seq 'same-query' @(@{ a = 'LOCAL_FILE_SEARCH'; q = 'Q3 budget report'; t = 'Could you pull up the Q3 budget report?'; sec = 0; id = 7 }, @{ a = 'LOCAL_FILE_SEARCH'; q = 'Q3 budget report'; t = 'Could you pull up the Q3 budget report?'; sec = 0.2; id = 7 }))
+Assert-That ($B[1].Reason -eq 'duplicate_event') 'B: the same transcript event classified twice is processed once'
+foreach ($nd in @(@('budget report for Q3', 'Could you pull up the budget report for Q3?'), @('Q3 budget', 'Can you show the Q3 budget?'), @('the Q3 budget report please', 'Could you open the Q3 budget report please?'))) {
+    $B = @(Test-Seq 'same-query' @(@{ a = 'LOCAL_FILE_SEARCH'; q = 'Q3 budget report'; t = 'Could you pull up the Q3 budget report?'; sec = 0 }, @{ a = 'LOCAL_FILE_SEARCH'; q = $nd[0]; t = $nd[1]; sec = 20 }))
+    Assert-That (-not $B[1].Allowed -and $B[1].Reason -in 'near_duplicate', 'duplicate_query') "B: near-duplicate '$($nd[0])' 20 s later is suppressed ($($B[1].Reason))"
+}
+$B = @(Test-Seq 'same-query' @(@{ a = 'LOCAL_FILE_SEARCH'; q = 'Q3 budget report'; t = 'Could you pull up the Q3 budget report?'; sec = 0 }, @{ a = 'LOCAL_FILE_SEARCH'; q = 'Q2 budget report'; t = 'And can you pull up the Q2 budget report too?'; sec = 4 }))
+Assert-That ($B[1].Allowed) "B: Q2 budget report 4 s after Q3 budget report is a distinct request and stays eligible ($($B[1].Reason))"
+$B = @(Test-Seq 'same-query' @(@{ a = 'LOCAL_FILE_SEARCH'; q = 'agenda'; t = 'We might need the agenda at some point.'; sec = 0 }))
+Assert-That (-not $B[0].Allowed -and $B[0].Reason -eq 'no_request_cue') 'B: ambiguous mention without a request cue is still refused'
+$B = @(Test-Seq 'same-query' @(@{ a = 'LOCAL_FILE_SEARCH'; q = 'vendor contract'; t = 'The vendor contract was signed last week.'; sec = 0 }))
+Assert-That (-not $B[0].Allowed) "B: false-positive statement is still refused ($($B[0].Reason))"
+$B = @(Test-Seq 'same-query' @(@{ a = 'LOCAL_FILE_SEARCH'; q = 'salary spreadsheet'; t = 'Could you pull up the Q3 budget report?'; sec = 0 }))
+Assert-That ($B[0].Reason -eq 'query_not_in_transcript') 'B: transcript grounding is unchanged'
+$B = @(Test-Seq 'same-query' @(@{ a = 'LOCAL_FILE_SEARCH'; q = 'IEA electricity forecast'; t = 'Can we find the latest IEA electricity forecast?'; sec = 0 }))
+Assert-That ($B[0].Reason -eq 'not_a_document') 'B: not_a_document rule is unchanged'
+$B = @(Test-Seq 'same-query' @(@{ a = 'WEB_SEARCH'; q = 'IEA electricity forecast'; t = 'Can we find the latest IEA electricity forecast?'; sec = 0 }))
+Assert-That ($B[0].Reason -eq 'cloud_disabled') 'B: web search still refused while cloud is disabled'
+$pol = [Watchdog.IntentPolicy]::new(); $pol.CooldownScope = 'same-query'; $pol.CloudEnabled = $true; $t0 = Get-Date
+$w = foreach ($k in 0..1) { $i = [Watchdog.Intent]::new(); $i.Action = 'WEB_SEARCH'; $i.Query = @('oil price today', 'euro exchange rate today')[$k]; $i.Source = 'on_device'; $i.EventId = 50 + $k; $pol.Evaluate($i, @("What's the current oil price today?", "What's the euro exchange rate today?")[$k], $t0.AddSeconds(3 * $k)) }
+Assert-That ($w[0].Allowed -and $w[1].Reason -eq 'cooldown') 'B: web search keeps its cooldown (only file lookups changed)'
+$intent = $null; $perr = $null
+Assert-That (-not [Watchdog.IntentParser]::TryParse('{"action":"LOCAL_FILE_SEARCH","query":5}', [ref]$intent, [ref]$perr)) 'B: malformed output rejection is unchanged (parser is shared)'
 Write-Host ("measurements: index {0} files in {1} ms at start; search {2} ms average" -f 6, $initMs, $searchMs)
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 Complete-Tests 'trial-core'

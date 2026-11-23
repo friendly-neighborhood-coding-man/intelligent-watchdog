@@ -232,6 +232,8 @@ public class ClcxHelper : NativeWindow, IDisposable
     }
 
     // Pool thread. The classifier only proposes; the deterministic policy decides; the file index answers.
+    readonly System.Collections.Generic.Dictionary<string, DateTime> recentCards = new System.Collections.Generic.Dictionary<string, DateTime>();
+
     Watchdog.Decision OnClassification(Watchdog.Intent intent, Watchdog.BridgeEvent ev)
     {
         var m = meeting;
@@ -243,6 +245,18 @@ public class ClcxHelper : NativeWindow, IDisposable
             var sw = Stopwatch.StartNew();
             var hits = Files != null ? Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
             // Index id of the top hit (not its name or path) so tests can check the right file was offered.
+            // Cooldown experiment B: without the cross-query cooldown, also never offer the same file twice within the
+            // dedup window (a near-duplicate request worded differently enough to pass the query check).
+            if (Policy.CooldownScope == "same-query" && hits.Count > 0)
+            {
+                lock (recentCards)
+                {
+                    DateTime shown;
+                    if (recentCards.TryGetValue(hits[0].File.Id, out shown) && DateTime.Now - shown < Policy.DedupWindow)
+                    { Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits, top " + hits[0].File.Id + ", duplicate_file: card suppressed"); return new Watchdog.Decision { Action = d.Action, Query = d.Query, Reason = "duplicate_file" }; }
+                    recentCards[hits[0].File.Id] = DateTime.Now;
+                }
+            }
             Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits, top " + (hits.Count > 0 ? hits[0].File.Id : "-") + ", card at " + DateTime.Now.ToString("HH:mm:ss.fff"));
             if (hits.Count > 0) uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null);   // nothing found: stay silent
         }
@@ -334,6 +348,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         try
         {
             Policy.Reset();
+            lock (recentCards) recentCards.Clear();
             if (Bridge != null) Bridge.ClearQueue();
             meeting = new MeetingAssist(this);
             meeting.Finished = () => { meeting = null; tray.Text = "clcx: ready"; WriteState(); };
@@ -790,6 +805,7 @@ public class MeetingAssist
     {
         tw = new Watchdog.TranscriptWriter(string.IsNullOrEmpty(host.TrialTranscriptDir) ? host.MeetingNotesDir : host.TrialTranscriptDir, started, host.Transcriber == "local" ? "local whisper.cpp, " + Path.GetFileName(host.WhisperModel) : host.Transcriber == "groq" ? "Groq " + host.GroqModel + ", cloud" : "synthetic fixture");
         host.Log("Meeting Supporter (trial) started, transcript: " + tw.TxtPath);
+        host.Log("  file-action cooldown: " + (host.Policy.CooldownScope == "same-query" ? "same-query only (near-duplicates and repeated files suppressed)" : "global " + host.Policy.Cooldown.TotalSeconds + " s"));
         worker = new Thread(() => { foreach (var a in work.GetConsumingEnumerable()) { try { a(); } catch (Exception ex) { host.Log("  meeting worker: " + ex.Message); } } }) { IsBackground = true, Name = "meeting worker" };
         worker.Start();
         tpanel = new Watchdog.TrialPanel(host.Transcriber == "groq" ? "Groq (cloud)" : host.Transcriber);
@@ -1427,6 +1443,8 @@ if ($Trial) {
     if ($Trial.chunkSec) { $h.MeetingChunkSec = [int]$Trial.chunkSec }
     # Experiment (pause-aware chunking). Default "fixed" keeps the V0.2 behaviour; chunkSec is the cap in "pause" mode.
     if ($Trial.chunkMode) { $h.ChunkMode = [string]$Trial.chunkMode }
+    # Experiment (cooldown A/B). Default "global" keeps the V0.2 8 s cooldown between any two file lookups.
+    if ($Trial.cooldownMode) { $h.Policy.CooldownScope = [string]$Trial.cooldownMode }
     if ($Trial.pauseMs) { $h.PauseMs = [double]$Trial.pauseMs }
     if ($Trial.minChunkSec) { $h.MinChunkSec = [double]$Trial.minChunkSec }
     if ($Trial.minSpeechMs) { $h.MinSpeechMs = [double]$Trial.minSpeechMs }

@@ -70,11 +70,14 @@ try {
     for ($r = 0; $r -lt $Rounds; $r++) {
         foreach ($cfg in $cfgOrder[$r]) {
             Write-Host "`n=== round $($r + 1) / $Rounds, config $cfg ===" -ForegroundColor Yellow
-            # Config names: fixed15, pause<min s>[@<pause ms>] (pause default 700 ms), e.g. pause3@1000.
-            $mode = if ($cfg -like 'pause*') { 'pause' } else { 'fixed' }
-            $min = if ($mode -eq 'pause') { ($cfg -replace 'pause', '') -replace '@.*$', '' } else { '3' }
-            $pms = if ($cfg -match '@(\d+)$') { $Matches[1] } else { '700' }
-            pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode $mode -MinChunkSec $min -PauseMs $pms -OpenTranscript off -Restart | Select-Object -Last 1 | Out-Host
+            # Config names: <chunking>[+<cooldown>]: fixed15 or pause<min s>[@<pause ms>], cooldown global (default) or
+            # same-query. Examples: fixed15, pause3@1000, fixed15+same-query.
+            $cool = if ($cfg -match '\+(global|same-query)$') { $Matches[1] } else { 'global' }
+            $chunkCfg = $cfg -replace '\+.*$', ''
+            $mode = if ($chunkCfg -like 'pause*') { 'pause' } else { 'fixed' }
+            $min = if ($mode -eq 'pause') { ($chunkCfg -replace 'pause', '') -replace '@.*$', '' } else { '3' }
+            $pms = if ($chunkCfg -match '@(\d+)$') { $Matches[1] } else { '700' }
+            pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode $mode -MinChunkSec $min -PauseMs $pms -Cooldown $cool -OpenTranscript off -Restart | Select-Object -Last 1 | Out-Host
             $null = Assert-HelperReady 'local'; Reset-Meeting
             $base = Get-Baseline
             # Companion: pairing via a short setup meeting, then on-device readiness or abort.
@@ -113,9 +116,54 @@ try {
                     if ($c) { $c.used = $true; [pscustomobject]@{ phrase = $q.phrase; expected = $q.file; latencySec = [math]::Round(($c.at - $spokenEnd).TotalSeconds, 1); outcome = 'hit' } }
                     else { [pscustomobject]@{ phrase = $q.phrase; expected = $q.file; latencySec = $null; outcome = 'MISSED' } }
                 }
+                # ---- Trace every transcript line -> classification event -> policy decision -> file search -> card,
+                # so each miss or false card can be attributed to ASR, classification, policy, queueing or retrieval.
+                $tx0 = [regex]::Match($log, 'stopped, transcript: (.+?\.txt)').Groups[1].Value
+                $txLines = if ($tx0 -and (Test-Path $tx0)) { @(Get-Content $tx0 | Where-Object { $_ -match '^\[(\d\d):(\d\d):(\d\d) \| [\d:]+\] (Me|Them): (.+)$' } | ForEach-Object { $null = $_ -match '^\[(\d\d):(\d\d):(\d\d) \| [\d:]+\] (Me|Them): (.+)$'; [pscustomobject]@{ off = [int]$Matches[1] * 3600 + [int]$Matches[2] * 60 + [int]$Matches[3]; who = $Matches[4]; text = $Matches[5] } }) } else { @() }
+                $evLines = @($txLines | Where-Object { ($_.text -split '\s+').Count -ge 3 })   # the bridge only sends lines of 3+ words
+                $events = @(); $pendingSearch = $null
+                foreach ($ln in ($log -split "`n")) {
+                    if ($ln -match 'file search \d+ ms, (\d+) hits, top (\S+), (duplicate_file|card at (\S+))') { $pendingSearch = [pscustomobject]@{ hits = [int]$Matches[1]; file = $(if ($Matches[2] -ne '-') { Get-FileName $Matches[2] }); dupFile = ($Matches[3] -eq 'duplicate_file'); at = $(if ($Matches[4]) { [datetime]::ParseExact($Matches[4], 'HH:mm:ss.fff', $null) }) }; continue }
+                    if ($ln -match 'companion event (\d+) \[(on_device|rules_fallback), (-?\d+) ms\]: (\w+) \(query \d+ words\) -> (allow|deny) (\w+) \((\w+)\)') {
+                        $events += [pscustomobject]@{ id = [int]$Matches[1]; source = $Matches[2]; ms = [int]$Matches[3]; action = $Matches[4]; allowed = ($Matches[5] -eq 'allow'); reason = $Matches[7]; search = $pendingSearch }
+                        $pendingSearch = $null
+                    }
+                }
+                $events = @($events | Sort-Object id)
+                for ($k = 0; $k -lt $events.Count; $k++) { $events[$k] | Add-Member -NotePropertyName line -NotePropertyValue $(if ($k -lt $evLines.Count) { $evLines[$k] }) -Force }
+                $bounds = @(); $acc = 0.0; foreach ($rm in [regex]::Matches($log, 'rotate chunk \d+: ([\d.]+) s')) { $acc += [double]$rm.Groups[1].Value; $bounds += $acc }
+                $norm = { param($s) (($s.ToLower() -replace "[^a-z0-9 ]", ' ') -replace '\s+', ' ').Trim() }
+                foreach ($x in $per) {
+                    $ph = & $norm $x.phrase; $pw = @($ph -split ' ')
+                    $ev = $events | Where-Object { $_.line -and (& $norm $_.line.text).Contains($ph) } | Select-Object -First 1
+                    if (-not $ev) { foreach ($e1 in $events) { if (-not $e1.line) { continue }; $lw = (& $norm $e1.line.text) -split ' '; if ((@($pw | Where-Object { $lw -contains $_ }).Count / $pw.Count) -ge 0.8) { $ev = $e1; break } } }
+                    $att = $null
+                    if ($x.outcome -eq 'MISSED' -or $x.expected -like 'no card*') {
+                        if (-not $ev) {
+                            $inLines = @($txLines | Where-Object { $lw = (& $norm $_.text) -split ' '; @($pw | Where-Object { $lw -contains $_ }).Count -ge 2 })
+                            if ($inLines.Count -ge 2) {
+                                $a2 = $inLines[0].off; $b2 = $inLines[-1].off
+                                $att = if (@($bounds | Where-Object { $_ -gt $a2 -and $_ -le $b2 + 1 }).Count) { 'ASR: request split across a chunk boundary' } else { 'ASR: request split into two Whisper segments' }
+                            } elseif ($inLines.Count -eq 1) { $att = 'ASR: request words misrecognised or the line was under 3 words' }
+                            else { $att = 'ASR: request not in the transcript' }
+                        }
+                        elseif ($ev.action -ne 'LOCAL_FILE_SEARCH') { $att = if ($ev.source -eq 'rules_fallback') { 'classification: preflight NO_ACTION' } else { "classification: Nano said $($ev.action)" } }
+                        elseif (-not $ev.allowed) { $att = "policy: $($ev.reason)" }
+                        elseif ($ev.search -and $ev.search.dupFile) { $att = 'policy: duplicate_file' }
+                        elseif (-not $ev.search -or $ev.search.hits -eq 0) { $att = 'retrieval: no matching file' }
+                        elseif ($ev.search.file -ne $x.expected -and $x.expected -notlike 'no card*') { $att = "retrieval: offered $($ev.search.file)" }
+                        else { $att = 'queueing/timing: card outside the matching window' }
+                    }
+                    $x | Add-Member -NotePropertyName attribution -NotePropertyValue $att -Force
+                    $x | Add-Member -NotePropertyName eventMs -NotePropertyValue $(if ($ev) { $ev.ms }) -Force
+                }
+                # A reworded repeat must not produce a card.
+                foreach ($x in @($per | Where-Object { $_.expected -like 'no card*' })) { $x.outcome = if ($x.attribution -match '^policy: (duplicate|near_duplicate|duplicate_file|cooldown)') { "suppressed ($($x.attribution -replace 'policy: ', ''))" } elseif ($x.attribution) { "no card ($($x.attribution))" } else { 'SHOWN (should be suppressed)' } }
                 $extra = @($cards | Where-Object { -not $_.used })
                 $falseCards = @($extra | Where-Object { $fix.expectFiles -notcontains $_.file })
                 $dupCards = @($extra | Where-Object { $fix.expectFiles -contains $_.file })
+                # Which line triggered each unexpected card (fixture text is synthetic).
+                $extraTrace = @($extra | ForEach-Object { $c0 = $_; $e0 = $events | Where-Object { $_.search -and $_.search.at -eq $c0.at } | Select-Object -First 1; "$($c0.file) <- '$(if ($e0 -and $e0.line) { $e0.line.text })'" })
                 $tx = [regex]::Match($log, 'stopped, transcript: (.+?\.txt)').Groups[1].Value
                 $them = if ($tx -and (Test-Path $tx)) { @(Get-Content $tx | Where-Object { $_ -match '\] Them: ' } | ForEach-Object { $_ -replace '^.*?\] Them: ', '' }) } else { @() }
                 $me = if ($tx -and (Test-Path $tx)) { @(Get-Content $tx | Where-Object { $_ -match '\] Me: ' }).Count } else { 0 }
@@ -132,11 +180,15 @@ try {
                     maxHelperFfmpegMB = [math]::Round(($samples | Measure-Object helperFfmpegMB -Maximum).Maximum); maxChromeMB = [math]::Round(($samples | Measure-Object chromeMB -Maximum).Maximum)
                     avgSysCpu = [math]::Round(($samples | Measure-Object sysCpu -Average).Average, 1); minFreeMB = [math]::Round(($samples | Measure-Object freeMB -Minimum).Minimum)
                     baseline = $base
+                    cooldown = $cool; extraCardsFrom = $extraTrace
+                    uiStallsMs = @([regex]::Matches($log, 'UI thread was unresponsive for about (\d+) ms') | ForEach-Object { [int]$_.Groups[1].Value })
+                    events = @($events | ForEach-Object { [pscustomobject]@{ id = $_.id; source = $_.source; ms = $_.ms; action = $_.action; allowed = $_.allowed; reason = $_.reason; line = $(if ($_.line) { $_.line.text }); card = $(if ($_.search) { $_.search.file }) } })
                 }
+                Set-Content (Join-Path $out ("r{0}-{1}-{2}.log.txt" -f ($r + 1), $cfg, $f)) $log   # synthetic speech only
                 $results += $row
                 $row | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $out ("r{0}-{1}-{2}.json" -f ($r + 1), $cfg, $f))
                 Write-Host ("{0,-10} {1,-20} " -f $cfg, $f) -NoNewline
-                Write-Host ((($per | ForEach-Object { "$($_.outcome) $($_.latencySec)" }) -join '; ') + "; false $($falseCards.Count), dup $($dupCards.Count); WER $($row.themWER); Nano $($row.nanoMs.Count)/skip $($row.preflightSkips)")
+                Write-Host ((($per | ForEach-Object { "$($_.outcome) $($_.latencySec)$(if ($_.attribution -and $_.outcome -eq 'MISSED') { ' [' + $_.attribution + ']' })" }) -join '; ') + "; false $($falseCards.Count), dup $($dupCards.Count); WER $($row.themWER); Nano $($row.nanoMs.Count)/skip $($row.preflightSkips)")
                 Remove-TestTranscripts $log
             }
             '' | Set-Content "$cdir\companion.done"; Wait-Job $job -Timeout 60 | Out-Null; Remove-Job $job -Force

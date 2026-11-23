@@ -588,6 +588,12 @@ namespace Watchdog
         public bool CloudEnabled;
         public int MaxWebPerSession = 5;
         public TimeSpan Cooldown = TimeSpan.FromSeconds(8);
+        // Experiment (cooldown A/B). "global" (A, default, unchanged): any two file lookups at least Cooldown apart.
+        // "same-query" (B): no cross-query cooldown for file lookups; repeats and near-duplicates of a recent query
+        // are suppressed instead (exact token set as before, plus token-set overlap). Web search keeps its cooldown.
+        public string CooldownScope = "global";
+        public double NearDuplicateJaccard = 0.5;
+        readonly List<Tuple<HashSet<string>, DateTime>> recentFileQueries = new List<Tuple<HashSet<string>, DateTime>>();
         public TimeSpan DedupWindow = TimeSpan.FromMinutes(3);
         public int WebCount;
         readonly Dictionary<string, DateTime> lastByAction = new Dictionary<string, DateTime>();
@@ -600,7 +606,23 @@ namespace Watchdog
         static readonly Regex FileThing = new Regex(@"\b(file|files|report|deck|presentation|slides?|spreadsheet|sheet|document|doc|docs|pdf|budget|invoice|contract|proposal|memo|minutes|agenda|plan|roadmap|draft|notes|folder|xlsx|docx|pptx|csv|figures|numbers|my|our|i saved|we saved|i sent|you sent)\b", RegexOptions.IgnoreCase);
         static readonly Regex WebCue = new Regex(@"\b(look (it |that )?up|search|google|find|check|what(?:'s| is| are| was| were)|latest|current|recent|today'?s?|forecast|news|how (much|many)|who (is|won|was)|when (is|was|did))\b", RegexOptions.IgnoreCase);
 
-        public void Reset() { lock (gate) { lastByAction.Clear(); lastByQuery.Clear(); seenEvents.Clear(); WebCount = 0; } }
+        public void Reset() { lock (gate) { lastByAction.Clear(); lastByQuery.Clear(); seenEvents.Clear(); recentFileQueries.Clear(); WebCount = 0; } }
+
+        // Near-duplicate: same request in other words ("the Q3 budget report" vs "budget report for Q3", "Q3 budget").
+        bool IsNearDuplicate(HashSet<string> q, DateTime now)
+        {
+            foreach (var r in recentFileQueries)
+            {
+                if (now - r.Item2 >= DedupWindow) continue;
+                // Tokens with digits (Q2/Q3, 2026/2027, v1/v2) identify a different document: never a near-duplicate.
+                if (q.Where(x => !r.Item1.Contains(x)).Concat(r.Item1.Where(x => !q.Contains(x))).Any(x => x.Any(char.IsDigit))) continue;
+                int inter = q.Count(x => r.Item1.Contains(x));
+                int union = q.Count + r.Item1.Count - inter;
+                bool subset = inter >= 2 && (inter == q.Count || inter == r.Item1.Count);
+                if (subset || (union > 0 && (double)inter / union >= NearDuplicateJaccard)) return true;
+            }
+            return false;
+        }
 
         public static string CleanQuery(string q) { return TextNorm.Clean(q, 80); }
 
@@ -640,9 +662,12 @@ namespace Watchdog
                 string key = d.Action + "|" + string.Join(" ", qt.OrderBy(t => t));
                 DateTime t0;
                 if (lastByQuery.TryGetValue(key, out t0) && now - t0 < DedupWindow) { d.Reason = "duplicate_query"; return d; }
-                if (intent.Source != "manual" && lastByAction.TryGetValue(d.Action, out t0) && now - t0 < Cooldown) { d.Reason = "cooldown"; return d; }
+                bool sameQueryOnly = CooldownScope == "same-query" && d.Action == Actions.File;
+                if (sameQueryOnly && intent.Source != "manual" && IsNearDuplicate(new HashSet<string>(qt), now)) { d.Reason = "near_duplicate"; return d; }
+                if (!sameQueryOnly && intent.Source != "manual" && lastByAction.TryGetValue(d.Action, out t0) && now - t0 < Cooldown) { d.Reason = "cooldown"; return d; }
 
                 lastByQuery[key] = now;
+                if (d.Action == Actions.File) { recentFileQueries.Add(Tuple.Create(new HashSet<string>(qt), now)); recentFileQueries.RemoveAll(x => now - x.Item2 >= DedupWindow); }
                 lastByAction[d.Action] = now;
                 if (d.Action == Actions.Web) WebCount++;
                 d.Allowed = true; d.Reason = "ok";

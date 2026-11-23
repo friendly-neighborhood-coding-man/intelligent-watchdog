@@ -12,7 +12,8 @@ param(
     [string]$TranscriptDir,  # Trial transcripts; default D:\AI\WatchdogPrivate\Transcripts (keep it out of synced folders)
     [ValidateSet('on', 'off')][string]$OpenTranscript,  # open the transcript when a meeting stops (default on)
     [ValidateSet('fixed', 'pause')][string]$ChunkMode,   # experiment: 'fixed' (default) or 'pause'-aware chunking
-    [double]$PauseMs, [double]$MinChunkSec, [double]$MinSpeechMs
+    [double]$PauseMs, [double]$MinChunkSec, [double]$MinSpeechMs,
+    [ValidateSet('global', 'same-query')][string]$Cooldown   # experiment: file-action cooldown (default global 8 s)
 )
 $ErrorActionPreference = 'Stop'
 $dataDir = Join-Path $env:LOCALAPPDATA 'clcx'
@@ -40,8 +41,9 @@ if ($ChunkMode) { $cfg.chunkMode = $ChunkMode }
 if ($PauseMs) { $cfg.pauseMs = $PauseMs }
 if ($MinChunkSec) { $cfg.minChunkSec = $MinChunkSec }
 if ($MinSpeechMs) { $cfg.minSpeechMs = $MinSpeechMs }
+if ($Cooldown) { $cfg.cooldownMode = $Cooldown }
 if ($ChromeProfile) { if ($ChromeProfile -eq 'default') { $cfg.Remove('chromeProfile') } else { $cfg.chromeProfile = $ChromeProfile } }
-if ($Enable -or $Disable -or $Folder -or $Transcriber -or $Model -or $ChunkSec -or $SyntheticSpeed -or $ChromeProfile -or $TranscriptDir -or $OpenTranscript -or $ChunkMode -or $PauseMs -or $MinChunkSec -or $MinSpeechMs) {
+if ($Enable -or $Disable -or $Folder -or $Transcriber -or $Model -or $ChunkSec -or $SyntheticSpeed -or $ChromeProfile -or $TranscriptDir -or $OpenTranscript -or $ChunkMode -or $PauseMs -or $MinChunkSec -or $MinSpeechMs -or $Cooldown) {
     $cfg | ConvertTo-Json -Depth 4 | Set-Content $cfgPath -Encoding utf8
     Write-Host "Saved $cfgPath"
 }
@@ -53,6 +55,7 @@ $companion = Join-Path $PSScriptRoot 'companion'
 [pscustomobject]@{
     TrialEnabled      = [bool]$cfg.enabled
     Transcriber       = $cfg.transcriber
+    Cooldown          = if ($cfg.cooldownMode -eq 'same-query') { 'same-query only (experiment)' } else { 'global 8 s (default)' }
     Chunking          = if ($cfg.chunkMode -eq 'pause') { "pause-aware: pause $(if ($cfg.pauseMs) { $cfg.pauseMs } else { 700 }) ms, min chunk $(if ($cfg.minChunkSec) { $cfg.minChunkSec } else { 3 }) s, cap $($cfg.chunkSec) s" } else { "fixed $($cfg.chunkSec) s" }
     FfmpegWhisper     = if ($hasFilter) { "ok ($ff)" } else { 'MISSING: install an ffmpeg build with the whisper filter' }
     WhisperModel      = if (Test-Path $model) { "ok ($model)" } else { "MISSING: $model" }
