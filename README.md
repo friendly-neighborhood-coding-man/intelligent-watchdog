@@ -35,7 +35,10 @@ Invoke-WebRequest https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml
 cd D:\supporter\companion; npm ci; npm run build
 
 # 3. Firebase: put your web app's config in companion\firebase-config.local.json (gitignored).
-#    Optional for cloud search: add "recaptchaEnterpriseSiteKey": "..." and, for local development, "appCheckDebug": true.
+#    Optional, cloud search only (off by default): add "recaptchaEnterpriseSiteKey": "..." and "appCheckDebug": true.
+#    On localhost App Check uses the DEBUG PROVIDER. Do not add localhost to the reCAPTCHA allowed domains
+#    (Firebase warns against it). The first cloud search prints a debug token in the companion tab console;
+#    register it under App Check > Apps > Manage debug tokens and keep it private (never in Git, chat or logs).
 
 # 4. Synthetic demo documents, then turn the trial on and restart the helper
 pwsh -File D:\supporter\demo\make-demo-files.ps1

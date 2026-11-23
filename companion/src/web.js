@@ -11,9 +11,12 @@ export async function ensureAppCheck(app, cfg) {
   if (appCheck) return appCheck;
   const siteKey = cfg && (cfg.recaptchaEnterpriseSiteKey || cfg.appCheckSiteKey);
   if (!siteKey) throw new Error('App Check is not configured: add "recaptchaEnterpriseSiteKey" to firebase-config.local.json');
-  // Local development: the SDK prints a debug token in the console; register it in the Firebase console.
-  // The token is never written to the repository or to the helper's log.
-  if (cfg.appCheckDebug === true) self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+  // localhost development uses the App Check DEBUG PROVIDER, not reCAPTCHA: Firebase warns against adding
+  // localhost to the reCAPTCHA allowed domains. "appCheckDebug": true makes the SDK generate a debug token and
+  // print it in this page's console (register it under App Check > Manage debug tokens); "appCheckDebug": "<token>"
+  // reuses a token already registered. The token lives only in the gitignored local config and the browser.
+  if (cfg.appCheckDebug === true || (typeof cfg.appCheckDebug === 'string' && cfg.appCheckDebug.length > 0)) self.FIREBASE_APPCHECK_DEBUG_TOKEN = cfg.appCheckDebug;
+  else if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) throw new Error('On localhost App Check needs the debug provider: set "appCheckDebug" in firebase-config.local.json (do not add localhost to reCAPTCHA)');
   appCheck = initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(siteKey), isTokenAutoRefreshEnabled: true });
   return appCheck;
 }
