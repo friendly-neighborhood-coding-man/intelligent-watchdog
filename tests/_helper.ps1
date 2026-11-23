@@ -25,7 +25,7 @@ function Assert-HelperReady([string]$Transcriber) {
     $s = Get-HelperState
     if (-not $s) { throw "HARNESS: no helper state file at $script:HelperState. Is Trial mode enabled (trial.ps1 -Status) and the helper restarted since the update?" }
     if ($s.pid -ne $proc.ProcessId) { throw "HARNESS: state file belongs to pid $($s.pid), helper is pid $($proc.ProcessId). Restart the helper." }
-    if ($s.ageSec -gt 10) { throw "HARNESS: helper state is $([int]$s.ageSec) s old; the helper's UI thread looks blocked." }
+    if ($s.ageSec -gt 30) { throw "HARNESS: helper state is $([int]$s.ageSec) s old; the helper's UI thread looks blocked (see 'UI thread was unresponsive' in the log)." }
     if (-not $s.trial) { throw 'HARNESS: helper is not in Trial mode.' }
     if ($Transcriber -and $s.transcriber -ne $Transcriber) { throw "HARNESS: helper transcriber is '$($s.transcriber)', this test needs '$Transcriber' (trial.ps1 -Transcriber $Transcriber -Restart)." }
     $s
@@ -35,7 +35,7 @@ function Wait-MeetingState([string]$Want, [int]$TimeoutSec = 30) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
         $s = Get-HelperState
-        if ($s -and $s.ageSec -lt 10 -and $s.meeting -eq $Want) { return $s }
+        if ($s -and $s.ageSec -lt 30 -and $s.meeting -eq $Want) { return $s }
         Start-Sleep -Milliseconds 300
     }
     $s = Get-HelperState

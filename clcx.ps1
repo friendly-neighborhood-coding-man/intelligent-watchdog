@@ -96,6 +96,7 @@ public class ClcxHelper : NativeWindow, IDisposable
     public bool OpenTranscriptOnStop = true;
     public string StatePath;                  // %LOCALAPPDATA%\clcx\trial\state.json, read by the test harness (no codes, tokens or text)
     System.Windows.Forms.Timer stateTimer;
+    readonly object stateGate = new object();
     SynchronizationContext uiCtx;
     ContextMenuStrip menu;
 
@@ -136,7 +137,14 @@ public class ClcxHelper : NativeWindow, IDisposable
         try { Bridge.Start(); } catch (Exception ex) { Log("trial: companion bridge failed to start on port " + port + ": " + ex.Message); Bridge = null; }
         StatePath = Path.Combine(Path.GetDirectoryName(indexPath), "state.json");
         stateTimer = new System.Windows.Forms.Timer { Interval = 2000 };
-        stateTimer.Tick += (s, e) => WriteState();
+        var beat = Stopwatch.StartNew();
+        stateTimer.Tick += (s, e) =>
+        {
+            // UI-thread health: the timer is due every 2 s; a much longer gap means the UI thread (hotkeys, popup) was blocked.
+            long gap = beat.ElapsedMilliseconds; beat.Restart();
+            if (gap > 6000) Log("trial: UI thread was unresponsive for about " + (gap - 2000) + " ms");
+            WriteState();
+        };
         stateTimer.Start();
         WriteState();
     }
@@ -159,10 +167,22 @@ public class ClcxHelper : NativeWindow, IDisposable
                 { "classifier", Bridge == null ? "off" : Bridge.ClassifierState }, { "onDeviceReady", OnDeviceReady },
                 { "indexedFiles", Files == null ? 0 : Files.Count }
             };
-            Directory.CreateDirectory(Path.GetDirectoryName(StatePath));
-            string tmp = StatePath + ".tmp";
-            File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(o));
-            File.Move(tmp, StatePath, true);
+            string json = System.Text.Json.JsonSerializer.Serialize(o), path = StatePath;
+            // Disk work off the UI thread: under memory pressure or antivirus scanning a small write can take seconds.
+            Task.Run(() =>
+            {
+                lock (stateGate)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        string tmp = path + ".tmp";
+                        File.WriteAllText(tmp, json);
+                        File.Move(tmp, path, true);
+                    }
+                    catch {}
+                }
+            });
         }
         catch {}
     }

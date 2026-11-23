@@ -186,3 +186,74 @@ Running together: helper in Trial mode with local Whisper `base.en` (15 s chunks
 - **Live human voice**: teleprompter and meeting. Run `pwsh -NoProfile -File tests\live-voice.ps1` (about 6 minutes, you at the laptop).
 - The **microphone ("Me") path** with a real voice. In acoustic tests the laptop mic picked up the speakers too quietly to produce "Me" lines; all lines came from system audio.
 - No architecture changes were made, as you asked. Candidate fixes to discuss after the human-voice baseline: shorter Whisper chunks; one Prompt API session reused instead of one per call (this needs a Firebase SDK option or a change upstream); running the teleprompter and the meeting at different times; closing other heavy apps.
+
+## 9. Round 2: harness and startup fixes (2026-11-23 night, branch `optimization/meeting-supporter-v0.2-preflight`)
+
+### 9.1 Root causes of the failed V0.2 runs
+
+| Symptom | Root cause (from the helper log and a reproduction) | Fix |
+|---|---|---|
+| `Start failed: signal is aborted without reason`, and `classifier initializing` never appeared | The companion's `api()` aborted every bridge call after 10 s with `abort()` and no reason. The pairing request reached the helper late: the helper finished it at 20:00:11, after the page had already given up (the log shows `IOException: ... aborted by software` when the helper tried to answer). The page then reported a bridge timeout as a startup failure, and labelled it `ON_DEVICE_UNAVAILABLE`. | Startup now runs in named, timed stages: pair, report-start, config, firebase, availability, create-model, initialize, download, warm-up, report-ready. Every bridge error is labelled `bridge_timeout`, `bridge_unreachable` or `bridge_http_NNN`, together with the request that failed. Only model-side failures become `ON_DEVICE_UNAVAILABLE`. Pairing waits 45 s, because the code is single use, and other calls wait 15 s. **Reproduced and verified** with a stalled stub helper in `companion/test/bridge-timeout.e2e.mjs`: it now fails at stage `pair`, kind `bridge_timeout`, after 45 s, and runs no model stage. |
+| Stopping a meeting at 19:59:02 finished at 20:03:03 (4 min), and the next Ctrl+Alt+M did nothing | `FinishTrial` opened the transcript with `Process.Start` **on the UI thread**, and shell activation blocked that thread for 4 minutes. `meeting` stayed non-null, so the harness's next blind Ctrl+Alt+M just called `Stop()` on the stopping meeting, which did nothing. | The meeting is marked finished first, and the transcript opens on a background task. A toggle during a stop is now refused with a log line and a notification. `trial-e2e.ps1` verifies stop-to-idle in 4.9 s, plus two back-to-back cycles. |
+| `live-voice.ps1` line 39: null `$panel` | The meeting started at 20:07:36, but audio capture only began at 20:07:48 and the popup wasn't up within the script's fixed 3 s wait. Under memory pressure the helper's UI thread was slow. | New `tests/_helper.ps1`. It checks the helper process, Trial mode, a fresh state file, the meeting state (idle, running or stopping), popup discovery with a timeout, and the pairing code with an explicit error. `Start-Meeting` and `Stop-Meeting` wait for confirmed state, and every script ends with `Reset-Meeting` in a `finally` block. All five live scripts use it. |
+| `companion.ready` written after `Start failed` | `acoustic-companion.mjs` treated "finished" as "ready". | It now waits for either `ready` or `failed`. Only `ready` together with `paired` writes `companion.ready`. A failure writes `companion.failed` (stage, kind, message, stage timings, page log; no code or token) and exits with code 2. The PowerShell side then also requires the helper's own `on_device_ready` before measuring. |
+| 20:07 meeting: zero transcript lines | No speech was captured. Live-voice part 2 had crashed at line 39 before prompting you, so the meeting recorded about 100 s of silence until it was stopped manually at 20:09:27. The old helper logged nothing for silent chunks. | The helper now logs each chunk separately: duration, RMS level, number of loud 100 ms windows, then "transcribe" or "silent, skipped", and then Whisper's result. The round-2 run shows all three stages per chunk (9.3). |
+| Trial transcripts in OneDrive | `MyDocuments` is redirected to a OneDrive folder on this machine. | Trial now writes to `transcriptDir`, default `D:\AI\WatchdogPrivate\Transcripts`, configurable with `trial.ps1 -TranscriptDir`. `trial.ps1 -Status` warns if the path looks synced. Classic mode still uses `Documents\Meeting notes`. **Three empty leftover Trial files** (headers only, no speech) from the failed runs remain in the OneDrive `Meeting notes` folder, left for the operator to delete. |
+
+Also added:
+- The bridge logs per-request timings for slow or aborted requests: read, handle, total, and thread-pool size. Idle pre-connections are no longer logged as errors.
+- A new pairing resets the classifier state, so a fresh companion never inherits the previous one's `on_device_ready`.
+- The helper writes `%LOCALAPPDATA%\clcx\trial\state.json` every 2 s, off the UI thread. It contains no codes, tokens or text.
+- A UI-thread stall over 6 s is logged.
+- `trial.ps1 -OpenTranscript off` is available for test sessions.
+
+### 9.2 Regression results (this round)
+
+| Suite | Result |
+|---|---|
+| `tests/trial-core.tests.ps1` | 94/94 |
+| `tests/build.tests.ps1` | PASS |
+| `npm test` (aligner, classifier, grounding, V0.2 preflight) | 15/15 |
+| `tests/browser.e2e.ps1` (real Chrome) | 20/20, including the new staged-diagnostics checks |
+| `companion/test/bridge-timeout.e2e.mjs` (real Chrome) | 6/6 |
+| `tests/trial-e2e.ps1` (running helper, synthetic transcriber) | 19/19, including private transcript folder, quick stop and back-to-back cycles |
+| Classic rollback | not re-run this round (no change to classic code paths except the shared non-blocking transcript open, which is Trial-only) |
+
+### 9.3 Acoustic rerun after confirmed `on_device_ready`, **load NOT matched**
+
+The rerun started only after the companion reported `ready` and the helper saw `on_device_ready`. Companion startup: pair 22 ms, config 7 ms, firebase 3 ms, availability, create-model, initialize and download about 1 ms each (the model was already installed), **warm-up 32.0 s**. The V0.2 preflight was active.
+
+The machine was **much busier than in round 1**: 1.2 GB free RAM before the run and 59% system CPU while idle. Background processes included Claude about 2.5 GB, WSL 1.4 GB, a Python process 1.2 GB and ChatGPT 1.0 GB. These numbers are **not comparable** to section 8.3. I'm recording them as a load-sensitivity data point, not a new baseline.
+
+| Measurement | Round 2 (heavier load) | Round 1, section 8.3 |
+|---|---|---|
+| Speech-to-file-card, Q3 budget report | **34.6 s** | 18.6 s |
+| Speech-to-file-card, presentation from Friday | **42.4 s** | 20.7 s |
+| Gemini Nano per call | 15.6 s and 19.3 s; the IEA line **timed out at 20 s** (no web decision) | median 4.6 s |
+| Nano calls avoided by V0.2 preflight | 11 of 14 lines answered locally as NO_ACTION | n/a |
+| Whisper per 15 s chunk | 2 to 9 s | 4 to 13 s |
+| Chunk diagnostics | "Them" chunks rms 0.06 to 0.11, transcribed. "Me" chunks mostly rms ≤ 0.0002, skipped. One "Me" chunk at 0.015 was transcribed (speaker bleed). | n/a |
+| Companion Chrome | about 3.0 GB idle; helper 207 to 226 MB | 3.4 to 3.6 GB |
+| Network | 0 external requests | 0 |
+| Teleprompter in the same Chrome | listening; heard the speech (classified off-script, as expected for meeting audio) | no reading |
+
+**Conclusion:** the harness now produces valid runs, or fails with a named stage. Latency on this laptop depends heavily on everything else running. A matched-load baseline needs a quieter machine: close WSL/Docker, ChatGPT, extra Claude windows and stray Python, then rerun `tests/acoustic-meeting.ps1` back to back for V0.1 (`git stash` the preflight, or check out `e730186` for the companion) and V0.2.
+
+### 9.4 Human-voice teleprompter run (`tests/.work/voice/teleprompter.json`, your session at 20:06), re-analysed
+
+The old analysis counted a paragraph as "reached" when the highlight passed its end, so 86/86 meant "crossed", not "followed". With the corrected analysis (`followed` = share of the paragraph's words the highlight actually stood on):
+
+| Paragraph | Words | Positions inside | Verdict |
+|---|---|---|---|
+| 1 "Good morning..." | 11 | 0 | jumped over |
+| 2 "Revenue..." | 18 | 1 | crossed, barely followed |
+| 3 "Operating costs..." (the one to skip) | 18 | 16 | **followed: it was read aloud**, so the skip was **not exercised** |
+| 4 "We plan to hire..." | 17 | 10 | followed |
+| 5 "Finally..." | 13 | 5 | followed |
+| 6 "Thank you..." | 9 | 3 | followed |
+
+- One 28-word jump at 11.5 s took the highlight from the start to the end of paragraph 2 in a single step. Recognition was late: the first final result was "What to review" at 4.7 s, and nothing usable came until 11.5 s. That is where the reported 14.2 s start delay comes from.
+- A second jump, 71 to 81, skipped the end of paragraph 5.
+- Final results arrived up to about 10 s after the words were spoken.
+
+So the skip/reacquire behaviour is **verified only acoustically** (section 8.2), not with a human voice. Please redo part 1 and skip paragraph 3 entirely.
