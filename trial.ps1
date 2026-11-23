@@ -15,7 +15,7 @@ $cfgPath = Join-Path $dataDir 'trial.json'
 New-Item -ItemType Directory -Force $dataDir | Out-Null
 $cfg = if (Test-Path $cfgPath) { Get-Content $cfgPath -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
 if (-not $cfg.ContainsKey('transcriber')) { $cfg.transcriber = 'local' }
-if (-not $cfg.ContainsKey('whisperModel')) { $cfg.whisperModel = '%LOCALAPPDATA%\clcx\models\ggml-base.en.bin' }
+if (-not $cfg.ContainsKey('whisperModel')) { $cfg.whisperModel = 'D:\AI\models\whisper\ggml-base.en.bin' }
 if (-not $cfg.ContainsKey('chunkSec')) { $cfg.chunkSec = 15 }
 if (-not $cfg.ContainsKey('port')) { $cfg.port = 47613 }
 if (-not $cfg.ContainsKey('indexFolders')) { $cfg.indexFolders = @() }

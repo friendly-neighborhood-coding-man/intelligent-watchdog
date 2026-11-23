@@ -114,7 +114,9 @@ $cases = @(
     @{ t = 'Can we find the latest IEA electricity forecast?'; a = 'WEB_SEARCH'; q = 'iea electricity forecast' },
     @{ t = "Thank you, let's move to the next slide."; a = 'NO_ACTION' },
     @{ t = 'The report was really well received by the board.'; a = 'NO_ACTION' },
-    @{ t = 'I think the budget looks fine overall.'; a = 'NO_ACTION' }
+    @{ t = 'I think the budget looks fine overall.'; a = 'NO_ACTION' },
+    @{ t = 'Thanks. While you do that, where did I save the presentation from Friday?'; a = 'LOCAL_FILE_SEARCH'; q = 'presentation from friday' },
+    @{ t = 'We should open a new office next year.'; a = 'NO_ACTION' }
 )
 foreach ($c in $cases) {
     $i = [Watchdog.RuleClassifier]::Classify($c.t)

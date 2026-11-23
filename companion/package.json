@@ -1,18 +1,17 @@
 {
-  "name": "companion",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "name": "watchdog-companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Meeting Supporter Trial V0.1 Chrome companion: Firebase AI Logic on-device intent classification and teleprompter",
+  "license": "MIT",
+  "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "esbuild src/companion.js src/teleprompter.js --bundle --format=esm --target=chrome130 --outdir=dist --legal-comments=linked",
+    "test": "node --test ../tests/companion.tests.mjs"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "dependencies": {
     "double-metaphone": "^2.0.1",
-    "firebase": "^13.4.0"
+    "firebase": "13.4.0"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

@@ -587,7 +587,7 @@ namespace Watchdog
     {
         public bool CloudEnabled;
         public int MaxWebPerSession = 5;
-        public TimeSpan Cooldown = TimeSpan.FromSeconds(15);
+        public TimeSpan Cooldown = TimeSpan.FromSeconds(8);
         public TimeSpan DedupWindow = TimeSpan.FromMinutes(3);
         public int WebCount;
         readonly Dictionary<string, DateTime> lastByAction = new Dictionary<string, DateTime>();
@@ -662,9 +662,10 @@ namespace Watchdog
         {
             var i = new Intent { Source = "rules_fallback" };
             if (string.IsNullOrWhiteSpace(text)) return i;
+            // Decide "is this a request" before Clean(), which trims the trailing "?".
+            bool isQuestionLike = text.Contains("?") || Regex.IsMatch(text, @"(^|[.,;!]\s*)(could|can|would|will|where|do|does|let's|lets|please)\b", RegexOptions.IgnoreCase);
             text = TextNorm.Clean(text, 400);
             var m = FileReq.Match(text);
-            bool isQuestionLike = text.Contains("?") || Regex.IsMatch(text, @"^\s*(could|can|would|will|where|do|does|let's|lets|please)\b", RegexOptions.IgnoreCase);
             if (m.Success && FileNoun.IsMatch(text) && (Mine.IsMatch(text) || !Public.IsMatch(text)) && isQuestionLike)
             {
                 i.Action = Actions.File;

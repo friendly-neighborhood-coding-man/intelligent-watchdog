@@ -1,0 +1,25 @@
+:root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6b6b70; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e; --line: #d0d0d7; --hl: #fff2a8; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e6ea; --muted: #9a9aa3; --ok: #3fb950; --warn: #d29922; --bad: #f85149; --line: #3a3a40; --hl: #5a4b00; } }
+body { font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--fg); margin: 0; }
+main { max-width: 860px; margin: 24px auto; padding: 0 16px; }
+h1 { font-size: 20px; margin: 0 0 4px; } h1 small { color: var(--muted); font-weight: 400; font-size: 13px; }
+h2 { font-size: 15px; margin: 22px 0 6px; }
+.lede, .small { color: var(--muted); } .small { font-size: 12px; }
+.row { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; margin: 14px 0; }
+input { font: inherit; padding: 4px 6px; } button { font: inherit; padding: 5px 12px; cursor: pointer; }
+.badges { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; }
+.badge { font-weight: 600; } .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .quiet { color: var(--muted); }
+.log { list-style: none; padding: 0; margin: 0; font: 12px/1.5 Consolas, monospace; max-height: 260px; overflow: auto; border-top: 1px solid var(--line); }
+.log li { border-bottom: 1px solid var(--line); padding: 2px 0; }
+.webcard { border: 1px solid var(--line); padding: 8px 10px; border-radius: 6px; }
+.webcard .tag { font-size: 12px; font-weight: 600; } .webcard .q { font-size: 12px; color: var(--muted); }
+/* teleprompter */
+.tp { max-width: 980px; }
+.tp textarea { width: 100%; min-height: 90px; font: inherit; }
+#script { height: 58vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; padding: 30vh 24px; font-size: 30px; line-height: 1.5; scroll-behavior: auto; }
+#script p { margin: 0 0 0.9em; }
+#script span { cursor: pointer; border-radius: 4px; transition: background-color .15s; }
+#script span.done { color: var(--muted); }
+#script span.cur { background: var(--hl); }
+.controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+#heard { font-size: 12px; color: var(--muted); min-height: 1.4em; }

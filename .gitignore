@@ -29,3 +29,6 @@ companion/dist/
 
 # Test scratch output
 tests/.work/
+
+# Synthetic demo files created by demo\make-demo-files.ps1
+demo-files/

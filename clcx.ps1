@@ -14,7 +14,7 @@ $HotkeyKey   = 'C'       # hotkey is Ctrl+Alt+<this letter>; Ctrl+Alt+Space is u
 $MeetingKey       = 'M'
 $Transcriber      = 'groq'     # 'groq' (uses GROQ_API_KEY) or 'local' (whisper.cpp inside ffmpeg, needs $WhisperModel)
 $GroqModel        = 'whisper-large-v3-turbo'
-$WhisperModel     = Join-Path $env:LOCALAPPDATA 'clcx\models\ggml-large-v3-turbo-q5_0.bin'
+$WhisperModel     = 'D:\AI\models\whisper\ggml-base.en.bin'   # verified sha256 a03779c8..., benchmarked in tests\whisper-bench.ps1
 $MeetingEffort    = 'medium'   # live suggestions; lower is faster
 $MeetingChunkSec  = 30         # audio is transcribed in pieces this long
 $MeetingShotSec   = 60         # screenshot interval
@@ -175,6 +175,18 @@ public class ClcxHelper : NativeWindow, IDisposable
         else if (!d.Allowed && d.Reason == "cloud_disabled")
             uiCtx.Post(_ => m.ShowNote("Web lookup possible; turn on Cloud search to allow it."), null);
         return d;
+    }
+
+    public bool OnDeviceReady { get { return Bridge != null && Bridge.Paired && Bridge.Connected && Bridge.ClassifierState == "on_device_ready"; } }
+
+    // Meeting worker thread: one transcript line -> companion (on-device) or rules fallback.
+    public void Route(string speaker, string text, string context)
+    {
+        if (OnDeviceReady) { Bridge.Enqueue(speaker, text, context); return; }
+        var i = Watchdog.RuleClassifier.Classify(text);
+        if (i.Action == Watchdog.Actions.None) return;
+        var d = OnClassification(i, new Watchdog.BridgeEvent { Speaker = speaker, Text = text, Context = context });
+        Log("  rules_fallback: " + i.Action + " -> " + d);
     }
 
     void OnWebResult(System.Text.Json.JsonElement b)
@@ -752,7 +764,8 @@ public class MeetingAssist
         try { tw.Add(add); } catch (Exception ex) { host.Log("  transcript write failed: " + ex.Message); }
         lock (tGate) foreach (var l in add) lines.Add("[" + l.Stamp() + "] " + l.Speaker + ": " + l.Text);
         // Each line becomes one short classification event with the previous line as context. Never the whole transcript.
-        if (host.Bridge != null) foreach (var l in add) { host.Bridge.Enqueue(l.Speaker, l.Text, lastLine); lastLine = l.Text; }
+        // Without a ready on-device companion, the deterministic rules classifier stands in (labelled rules_fallback).
+        foreach (var l in add) { host.Route(l.Speaker, l.Text, lastLine); lastLine = l.Text; }
         string tail = Tail(2);
         ui.Post(_ => { if (tpanel != null && !aborted) tpanel.SetLive(tail); }, null);
     }

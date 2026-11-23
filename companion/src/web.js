@@ -1,0 +1,75 @@
+// Optional cloud web retrieval: Gemini Developer API through Firebase AI Logic with Google Search grounding.
+// Only runs when the user ticked "Cloud search" for the current meeting AND the helper's policy approved the query.
+// Sends the short query only: never the transcript, files or screenshots.
+import { getGenerativeModel, InferenceMode } from 'firebase/ai';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
+
+let appCheck = null;
+
+// Lazy: no reCAPTCHA or App Check traffic at all until cloud search is actually used.
+export async function ensureAppCheck(app, cfg) {
+  if (appCheck) return appCheck;
+  const siteKey = cfg && (cfg.recaptchaEnterpriseSiteKey || cfg.appCheckSiteKey);
+  if (!siteKey) throw new Error('App Check is not configured: add "recaptchaEnterpriseSiteKey" to firebase-config.local.json');
+  // Local development: the SDK prints a debug token in the console; register it in the Firebase console.
+  // The token is never written to the repository or to the helper's log.
+  if (cfg.appCheckDebug === true) self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+  appCheck = initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(siteKey), isTokenAutoRefreshEnabled: true });
+  return appCheck;
+}
+
+export function extractGrounding(response) {
+  const cand = (response.candidates || [])[0] || {};
+  const gm = cand.groundingMetadata || {};
+  const sources = (gm.groundingChunks || [])
+    .map((c) => c && c.web)
+    .filter((w) => w && typeof w.uri === 'string' && w.uri.startsWith('https://'))
+    .map((w) => ({ title: String(w.title || w.domain || w.uri).slice(0, 120), uri: w.uri }));
+  const supports = (gm.groundingSupports || []).length;
+  return {
+    sources,
+    grounded: sources.length > 0 && supports > 0,
+    searchEntryPointHtml: gm.searchEntryPoint && gm.searchEntryPoint.renderedContent ? gm.searchEntryPoint.renderedContent : '',
+    queries: gm.webSearchQueries || [],
+  };
+}
+
+export async function runWebSearch(ai, query, modelName) {
+  if (!modelName) throw new Error('no web model configured');
+  const model = getGenerativeModel(ai, {
+    mode: InferenceMode.ONLY_IN_CLOUD,
+    inCloudParams: { model: modelName, tools: [{ googleSearch: {} }] },
+  });
+  const prompt = `Answer in at most three short sentences, for someone in a meeting. Question: ${query}`;
+  const t0 = performance.now();
+  const result = await model.generateContent(prompt);
+  const ms = Math.round(performance.now() - t0);
+  const g = extractGrounding(result.response);
+  return { query, answer: result.response.text() || '', ms, model: modelName, ...g };
+}
+
+// Google requires the Search suggestions (searchEntryPoint) to be shown with grounded results.
+// They go in a shadow root, as the SDK documentation recommends, so their styles stay contained.
+export function renderWeb(container, r) {
+  container.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'webcard';
+  const head = document.createElement('div');
+  head.className = 'tag ' + (r.grounded ? 'ok' : 'warn');
+  head.textContent = `Cloud web result (${r.model}, ${r.ms} ms) - ` + (r.grounded ? `grounded in ${r.sources.length} source(s)` : 'NOT verified by grounding');
+  const q = document.createElement('div'); q.className = 'q'; q.textContent = 'Query: ' + r.query;
+  const a = document.createElement('p'); a.textContent = r.answer;
+  const ul = document.createElement('ul');
+  for (const s of r.sources) {
+    const li = document.createElement('li'); const link = document.createElement('a');
+    link.href = s.uri; link.textContent = s.title; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    li.append(link); ul.append(li);
+  }
+  card.append(head, q, a, ul);
+  if (r.searchEntryPointHtml) {
+    const host = document.createElement('div');
+    host.attachShadow({ mode: 'open' }).innerHTML = r.searchEntryPointHtml;
+    card.append(host);
+  }
+  container.append(card);
+}

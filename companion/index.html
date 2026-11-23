@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meeting Supporter companion</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/dist/companion.js"></script>
+</head>
+<body>
+<main>
+  <h1>Meeting Supporter companion <small>Trial V0.1</small></h1>
+  <p class="lede">Classifies short transcript lines with Gemini Nano on this device, through Firebase AI Logic (<code>ONLY_ON_DEVICE</code>). Keep this tab open in the background during the meeting. It never shows anything to other participants.</p>
+
+  <section class="row">
+    <label>Pairing code from the Windows helper <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6 digits"></label>
+    <button id="start">Pair and start on-device model</button>
+    <a href="/teleprompter.html" target="_blank" rel="noopener">Open teleprompter</a>
+  </section>
+
+  <section class="badges">
+    <span>Bridge <b id="bridge" class="badge">...</b></span>
+    <span>On-device model <b id="ondevice" class="badge">...</b></span>
+    <span>Loop <b id="loop" class="badge">stopped</b></span>
+    <span>Meeting <b id="meeting" class="badge">-</b></span>
+    <span>Cloud <b id="cloud" class="badge">cloud search off</b></span>
+  </section>
+  <p class="small">On-device latency: <span id="latency">no calls yet</span></p>
+
+  <h2>Decisions</h2>
+  <ul id="log" class="log"></ul>
+
+  <h2>Web result</h2>
+  <div id="web" class="small">Cloud search is off unless you tick "Cloud search" in the meeting popup. It then sends only the short query.</div>
+  <p class="small">Web model <input id="webmodel" size="22" spellcheck="false"> (must support Google Search grounding)</p>
+</main>
+</body>
+</html>
