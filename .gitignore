@@ -1,0 +1,18 @@
+# Old local copy of the script
+clcx-backup.ps1
+
+# Never commit secrets, recordings or meeting output
+.env
+*.key
+*.f32
+*.wav
+*.srt
+*.jpg
+*.png
+meetings/
+Meeting notes/
+transcript.txt
+
+# Build and runtime leftovers
+*.dll
+*.log
