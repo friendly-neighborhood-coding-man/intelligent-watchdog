@@ -1,8 +1,5 @@
 {
-  "_comment": "Copy to google-oauth.local.json (gitignored) and fill in from Google Cloud Console. See docs/PHASE2_WORKSPACE_DESIGN.md section 4.",
+  "_comment": "Copy to google-oauth.local.json (gitignored). One Desktop app OAuth client is all Watchdog needs: no Web client, API key or project number. See docs/PHASE2_WORKSPACE_DESIGN.md section 9.",
   "clientId": "<Desktop app OAuth client id>.apps.googleusercontent.com",
-  "clientSecret": "<Desktop app client secret (not confidential for desktop apps, still keep it out of Git)>",
-  "webClientId": "<Web application OAuth client id, JavaScript origin http://localhost:47613>.apps.googleusercontent.com",
-  "apiKey": "<API key restricted to the Google Picker API, referrer http://localhost:47613/*>",
-  "projectNumber": "<Cloud project number, digits only (the Picker app ID)>"
+  "clientSecret": "<that client's secret: not confidential for desktop apps, still kept out of Git>"
 }

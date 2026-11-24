@@ -75,16 +75,13 @@ A spoken file request only gets a card when the request word ("pull up", "find",
 - **Limits:** it only sees files in the indexed folders and never reads, opens, shares or changes them. It is separate from the explicit request pathway and its same-clause rule.
 
 **Google Drive (off by default; Phase 2 milestone 1).** This shows file cards for Drive files you pick, nothing else.
-- **What it reads:** only the names, types, dates and links of the files you pick in the Google Picker. It never reads their contents, never lists or searches your Drive, never writes, and never sends anything to Gemini.
-- **Turning it on:**
-  1. Do the one-time Google Cloud setup in `docs/PHASE2_WORKSPACE_DESIGN.md` section 4.
-  2. Copy `google-oauth.example.json` to `google-oauth.local.json` (gitignored) and fill it in.
-  3. Run `pwsh -File D:\supporter\trial.ps1 -GoogleDrive on -Restart`.
-  4. Choose tray > **Connect Google Drive...** (browser sign-in, scope `drive.file` only).
-  5. Use **Add Drive files...** in the companion page.
-- **Files only:** folders can't be picked yet, because Google does not document whether picking a folder grants its files.
+- **Connecting:** choose tray > **Choose Google Drive files...**. Your browser opens Google's own consent and file-picker page, which uses Google's desktop Picker and the `drive.file` scope only. Pick one or more files and you're back in Watchdog.
+- **What it reads:** only the names, types, dates and links of those files. It never reads their contents, never lists or searches your Drive, never writes, and never sends anything to Gemini.
+- **Adding more files:** run **Choose Google Drive files...** again.
+- **Files only:** folders can't be picked.
 - **Storage:** the sign-in token is encrypted for your Windows user in `%LOCALAPPDATA%\clcx\google-token.bin`.
-- **Turning it off:** tray > **Disconnect Google Drive** revokes access and deletes the token and the file list. `-GoogleDrive off -Restart` turns the feature off.
+- **Turning it off:** tray > **Disconnect Google Drive** revokes access and deletes the token and the file list. `trial.ps1 -GoogleDrive off -Restart` turns the feature off.
+- **For developers only:** the app needs one Desktop OAuth client id in `google-oauth.local.json` (template: `google-oauth.example.json`). Users never create a Google Cloud project or client.
 If the companion is closed or Gemini Nano is unavailable, the popup says so and the helper uses a deterministic rules classifier instead. Its cards are labelled **rules fallback**, never on-device.
 
 ### Rollback

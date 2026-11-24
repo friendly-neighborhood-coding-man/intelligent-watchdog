@@ -2,6 +2,8 @@
 
 Status: design only, written 2026-11-25 for the Phase 1 completion sprint (WP5). Nothing here is implemented. No Google data was accessed and no OAuth client or console setting was created. The scope names come from Google's public OAuth scope list. Section 6 records what Google's current documentation confirms, what it leaves open, and the design changes that follow.
 
+**Update (section 9):** the recommended architecture is now Google's desktop Picker with **one Desktop OAuth client**. It has no Web client, API key, project number, browser token or Picker CSP. Where sections 3, 4, 7 and 8 describe the two-client design, section 9 replaces them. That design stays recoverable as branch `baseline/drive-m1-two-clients`.
+
 ## 1. Two separate things: Workspace retrieval and cloud Gemini
 
 | | Workspace API retrieval | Cloud Gemini inference |
@@ -172,3 +174,123 @@ These stay separate controls. Content fetched from Workspace is **never** sent t
 **Not done, and needs the operator (stop point):**
 1. The Google Cloud Console setup (section 4) and `google-oauth.local.json`.
 2. Live checks 1 to 4 from section 7, with a test account and synthetic files only. The CSP host list for the Picker comes from Google's docs and has not been seen working in a browser. If the Picker is blocked, the companion's console will name the missing host.
+
+## 9. Review (2026-11-25): one Desktop client with Google's desktop Picker; candidate implementation
+
+Google documents a **desktop and mobile Picker** that runs inside the normal OAuth redirect flow ([guide](https://developers.google.com/workspace/drive/picker/guides/desktop-mobile-picker)).
+- **Authorization URL parameters:**
+  - `prompt=consent` and `trigger_onepick=true` (both required)
+  - `allow_multiple=true` (optional)
+  - also optional: `mimetypes`, `file_ids`, `allow_folder_selection`
+- **What the redirect returns:** `picked_file_ids` (comma-separated, present only if files were granted), `code`, `scope` and `error`. "Only the drive.file scope is permitted for these apps and it can't be combined with any other scope."
+- **Display:** the Picker opens "within a new tab in the user's default browser". The Picker overview says it can no longer be shown in an embedded webview ([overview](https://developers.google.com/workspace/drive/picker/guides/overview)).
+- **Setup:** "enable the Google Picker API", and use a Desktop app client.
+
+### What it removes compared with milestone 1 as first built (`4e510e5`, kept as branch `baseline/drive-m1-two-clients`)
+
+| Piece | Two-client design | Native desktop Picker | Basis |
+|---|---|---|---|
+| Web application OAuth client | needed (browser Picker) | **removed** | The desktop flow uses the Desktop client's own authorization request. |
+| Picker API key | needed (`setDeveloperKey`) | **removed** | The desktop guide asks for no API key. It is required only for the web Picker. |
+| Project number / `setAppId` | needed | **removed** | Not used by the desktop flow. The same project owns the client. |
+| Google Identity Services in the companion | needed | **removed** | The companion has no Google scripts at all; a test checks the source. |
+| Access token in the browser | yes (page memory) | **removed** | Tokens exist only in the helper. |
+| Picker CSP and COOP exceptions | yes (Drive on) | **removed** | The companion's headers are as before Drive. A test checks them. |
+| Cross-client assumption (files picked with the Web client readable by the Desktop client) | open risk | **gone** | One client picks the files and reads them. |
+
+### Checked points
+
+- **PKCE and loopback:**
+  - The Picker "imposes no additional restrictions" on `redirect_uri`.
+  - Google's native-app guide says to "always use PKCE" and recommends the loopback redirect `http://127.0.0.1:port` for Windows ([native-app OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)).
+  - The Picker page's sample omits PKCE and `state`. The candidate keeps both. **Live check:** that Google returns `state` together with `picked_file_ids`. Without it, the helper refuses the redirect, so failure is safe.
+- **Refresh tokens:**
+  - "Refresh tokens are always returned for installed applications."
+  - Each pick returns a new code and token. The candidate stores the newest refresh token and keeps the earlier picked list.
+  - Google says the token covers files "in which the user previously granted access". **Not stated explicitly:** that grants from earlier picks remain after a new pick; this is live check 2.
+- **Cancellation:**
+  - `error=access_denied` comes back when the user declines. The helper reports "cancelled; nothing was shared" and stores nothing.
+  - If the browser is closed without a redirect, the helper times out after 10 minutes.
+- **Account switching:**
+  - The Picker page says nothing about it. The user chooses the account on Google's page.
+  - Picking with a *different* account replaces the stored token, so earlier picks from the first account would then return 404 and drop out at the next refresh. **Live check.**
+- **Multiple files:** `allow_multiple=true`. Google states no maximum; the helper caps the list at 500.
+- **Adding files later:** run the same flow again ("Choose Google Drive files..."). Google describes this as "to allow users to grant access to additional files".
+- **Calendar later:**
+  - The Picker request can't include other scopes, and Google states that "incremental authorization is not supported for installed apps".
+  - So Calendar will be a **separate authorization request with its own token** (for example `google-calendar-token.bin`), and Drive stays untouched.
+  - Disconnect should then revoke both. A test for that will come with the Calendar milestone.
+- **AI-agent OAuth client:**
+  - In the client-creation step, Google offers an option to mark the client as "Use this client for an AI-powered agent". It says "if your app supports both AI agent workflows and standard user features, create separate OAuth clients", and the setting can't be changed later.
+  - **Recommendation: leave it unticked for this client.** Watchdog's Drive use is user-driven, read-only discovery: the user picks, and Watchdog shows cards.
+  - If a later phase lets the AI act on the user's behalf (writes), create a **separate** client for that, marked as an AI agent.
+- **Distribution and verification:**
+  - **One Desktop client for everyone.** Google treats desktop apps as public clients whose secret is not confidential, so the app's own client id is bundled with Watchdog, and users never create a project or client. Google's docs do not state this one-client distribution model in so many words; it follows from desktop apps being public clients.
+  - **`drive.file` is non-sensitive** ([Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)). For apps using only non-sensitive scopes, "it is not mandatory for your app to complete the app verification process" ([verification](https://support.google.com/cloud/answer/13463073)).
+  - **To show the app name and logo on the consent screen**, Google requires the lighter **brand verification**. This needs a privacy policy URL and a verified domain or homepage.
+  - **Testing vs In production:**
+    - In "Testing", refresh tokens expire after 7 days and only listed test users can sign in.
+    - Publishing "In production" removes both limits.
+    - The 100-user cap and "unverified app" screen apply to apps requesting sensitive or restricted scopes without verification ([unverified apps](https://support.google.com/cloud/answer/7454865)), so not to `drive.file` alone.
+  - **Calendar's scopes will need checking for sensitivity** on the consent screen; if sensitive, full verification applies before production.
+
+### Candidate (branch `candidate/drive-native-picker`, local commit)
+
+- **`GoogleAuth`:**
+  - The authorization URL adds `prompt=consent`, `trigger_onepick=true` and `allow_multiple=true`. It keeps `drive.file` only, PKCE S256, a random `state` and `access_type=offline`, and drops `include_granted_scopes`.
+  - The redirect handler checks `state` first, then `error` (`access_denied` = cancelled), then `code`.
+  - `picked_file_ids` is parsed: ids must match `[A-Za-z0-9_-]{10,200}`, duplicates are removed, and malformed ids are counted, logged and ignored.
+  - A grant broader than `drive.file` is still refused and revoked.
+- **`DriveIndex`:** `AddPickedIds` takes the redirect's ids, with names and types filled in by the next `files.get`. Folders are dropped at refresh too.
+- **Removed:**
+  - the Web client, API key and project number from `GoogleConfig`
+  - the bridge endpoints `/api/drive-config` and `/api/drive-picked`
+  - the Drive-only CSP and COOP
+  - `companion/src/drive.js` and its tests
+- **Helper:** the tray item is "Choose Google Drive files..." (it connects the first time and adds files after that), plus "Disconnect Google Drive".
+- **Tests:** `tests\google-drive.tests.ps1`: 46 passed, 0 failed. They cover:
+  - several files, de-duplication, malformed and empty ids
+  - the Picker parameters, no folder option, no combined scopes
+  - invalid state, cancel, no files picked, unexpected scopes, timeout
+  - DPAPI storage and no secrets or ids in logs
+  - files.get only, token refresh, trashed, folder and 404 files
+  - a repeated pick replacing the refresh token and keeping earlier files
+  - search and cards
+  - no Google pieces in the companion or bridge
+  - disconnect and `invalid_grant`
+
+  Regression: trial-core 137/137, companion 26/26, build PASS, browser e2e 2/2.
+
+**I have not verified anything against live Google.**
+
+### Operator setup for this architecture (minimum)
+
+All in **one** Google Cloud project; the Firebase project `intelligent-watchdog`'s project is fine. No billing.
+1. **Enable two APIs:**
+   - **Google Drive API**, for `files.get`.
+   - **Google Picker API**: "enable the Google Picker API".
+   - ([Enable APIs](https://console.cloud.google.com/apis/library))
+2. **Google Auth Platform (OAuth consent screen):**
+   - Audience **External**.
+   - Publishing status **Testing** for now, with your own Google account as a test user.
+   - App name, support email and developer contact email.
+   - **Data access: add only `https://www.googleapis.com/auth/drive.file`.**
+   - ([Configure consent](https://developers.google.com/workspace/guides/configure-oauth-consent))
+3. **Clients: create one OAuth client of type Desktop app.**
+   - Name it, for example, "Watchdog desktop".
+   - **Leave "Use this client for an AI-powered agent" unticked.**
+   - No redirect URI needs to be entered: desktop clients accept loopback redirects.
+   - ([Native-app OAuth](https://developers.google.com/identity/protocols/oauth2/native-app))
+4. **No API key, no Web client, no project number.**
+5. **Local configuration:**
+   - Copy `google-oauth.example.json` to `D:\supporter\google-oauth.local.json`, which is gitignored.
+   - Fill in the two fields: `clientId` (the Desktop client id, ending in `.apps.googleusercontent.com`) and `clientSecret` (its secret).
+   - Then run `pwsh -File D:\supporter\trial.ps1 -GoogleDrive on -Restart`.
+
+### Live checks still needed (test account, synthetic files only)
+
+1. Choose Google Drive files..., pick 2 synthetic files, and confirm a card for each. Also confirm Google returned `state` and `picked_file_ids` together; the helper log shows the count, never the ids.
+2. Pick a third file in a second run, and confirm the first two still refresh with the new refresh token.
+3. Cancel on Google's page, and confirm "cancelled; nothing was shared".
+4. Revoke access in the Google Account and confirm the helper asks for a reconnect. Then Disconnect, and confirm the revocation and the deleted files.
+5. Optional: pick with a second Google account, and confirm the first account's files drop out with no error loop.

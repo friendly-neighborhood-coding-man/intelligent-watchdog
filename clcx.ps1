@@ -243,12 +243,9 @@ public class ClcxHelper : NativeWindow, IDisposable
         GAuth = new Watchdog.GoogleAuth(GConfig, new Watchdog.TokenStore(Path.Combine(dataDir, "google-token.bin"))) { Log = Log };
         Drive = new Watchdog.DriveIndex(Path.Combine(dataDir, "trial", "drive-picked.json"), GAuth, GConfig.DriveBase) { Log = Log };
         Drive.Changed += () => { if (Files != null) Files.SetExternal("drive", Drive.ToIndexed()); };
-        if (Bridge != null)
-        {
-            Bridge.DriveConfig = () => GAuth != null && GAuth.Connected ? GConfig : null;
-            Bridge.OnDrivePicked = list => { int n = Drive.AddPicked(list); if (n > 0) RefreshDrive(); return n; };
-        }
-        menu.Items.Insert(4, new ToolStripMenuItem("Connect Google Drive...", null, (s, e) => ConnectDrive()));
+        // One Desktop OAuth client, Google's desktop Picker: consent and file selection in the browser, picked ids back
+        // on the loopback redirect. Running it again picks more files.
+        menu.Items.Insert(4, new ToolStripMenuItem("Choose Google Drive files...", null, (s, e) => ConnectDrive()));
         menu.Items.Insert(5, new ToolStripMenuItem("Disconnect Google Drive", null, (s, e) => DisconnectDrive()));
         Log("google: Drive integration on (" + (GAuth.Connected ? "connected" : "not connected") + ", " + Drive.Count + " picked file(s))");
         if (GAuth.Connected) RefreshDrive();
@@ -268,13 +265,15 @@ public class ClcxHelper : NativeWindow, IDisposable
     void ConnectDrive()
     {
         if (GAuth == null) return;
-        Notify("Opening Google sign-in in your browser (Drive: only files you pick).");
+        Notify("Opening Google in your browser: sign in and pick the files Meeting Supporter may see (names and dates only).");
         Task.Run(async () =>
         {
             try
             {
-                await GAuth.ConnectAsync(url => { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception ex) { Log("google: could not open the browser: " + ex.Message); } }, TimeSpan.FromMinutes(5));
-                uiCtx.Post(_ => Notify("Google Drive connected. Add files with \"Add Drive files\" in the companion page."), null);
+                var picked = await GAuth.ConnectAsync(url => { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception ex) { Log("google: could not open the browser: " + ex.Message); } }, TimeSpan.FromMinutes(10));
+                int added = Drive.AddPickedIds(picked.FileIds);
+                Log("google: " + picked.FileIds.Count + " file(s) picked, " + added + " new");
+                uiCtx.Post(_ => Notify(picked.FileIds.Count > 0 ? "Google Drive: " + added + " new file(s) added. Choose Google Drive files... again to add more." : "Google Drive connected, but no files were picked."), null);
                 RefreshDrive();
             }
             catch (Exception ex) { Log("google: connect failed: " + ex.Message); uiCtx.Post(_ => Notify("Google Drive: " + ex.Message, ToolTipIcon.Warning), null); }

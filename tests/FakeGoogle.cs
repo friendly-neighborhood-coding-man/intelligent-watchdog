@@ -28,7 +28,9 @@ public class FakeGoogle : IDisposable
     public string LastAuthUrl;
     public string BrowserState = null;   // null: echo the real state; otherwise send this (tampered)
     public string BrowserError = null;   // e.g. "access_denied"
-    public int TokenCalls;
+    public string PickedIds = null;      // what the Picker returns in picked_file_ids (comma separated)
+    public int TokenCalls, Grants;
+    public readonly ConcurrentDictionary<string, bool> Issued = new ConcurrentDictionary<string, bool>();
 
     public FakeGoogle()
     {
@@ -58,7 +60,7 @@ public class FakeGoogle : IDisposable
         ExpectedChallenge = q.ContainsKey("code_challenge") ? q["code_challenge"] : null;
         string redirect = q["redirect_uri"];
         string target = !string.IsNullOrEmpty(BrowserError) ? redirect + "/?error=" + BrowserError + "&state=" + Uri.EscapeDataString(q["state"])
-                                             : redirect + "/?code=good-code&scope=x&state=" + Uri.EscapeDataString(string.IsNullOrEmpty(BrowserState) ? q["state"] : BrowserState);
+                                             : redirect + "/?" + (string.IsNullOrEmpty(PickedIds) ? "" : "picked_file_ids=" + Uri.EscapeDataString(PickedIds) + "&") + "code=good-code&scope=" + Uri.EscapeDataString(GrantedScope) + "&state=" + Uri.EscapeDataString(string.IsNullOrEmpty(BrowserState) ? q["state"] : BrowserState);
         await Task.Delay(100);
         try { using (var h = new HttpClient()) await h.GetAsync(target); } catch { }
     }
@@ -116,11 +118,13 @@ public class FakeGoogle : IDisposable
                 if (f.GetValueOrDefault("code") != "good-code") return Tuple.Create(400, "{\"error\":\"invalid_grant\"}");
                 string v = f.GetValueOrDefault("code_verifier") ?? "";
                 if (Watchdog.Pkce.Challenge(v) != ExpectedChallenge) return Tuple.Create(400, "{\"error\":\"invalid_grant\",\"error_description\":\"pkce\"}");
-                return Tuple.Create(200, "{\"access_token\":\"at-1\",\"refresh_token\":\"rt-1\",\"expires_in\":3600,\"scope\":\"" + GrantedScope + "\",\"token_type\":\"Bearer\"}");
+                int k = Interlocked.Increment(ref Grants);
+                Issued[(k == 1 ? "rt-1" : "rt-" + k)] = true;
+                return Tuple.Create(200, "{\"access_token\":\"at-" + k + "\",\"refresh_token\":\"" + (k == 1 ? "rt-1" : "rt-" + k) + "\",\"expires_in\":3600,\"scope\":\"" + GrantedScope + "\",\"token_type\":\"Bearer\"}");
             }
             if (f.GetValueOrDefault("grant_type") == "refresh_token")
             {
-                if (Revoked || f.GetValueOrDefault("refresh_token") != "rt-1") return Tuple.Create(400, "{\"error\":\"invalid_grant\"}");
+                if (Revoked || !Issued.ContainsKey(f.GetValueOrDefault("refresh_token") ?? "")) return Tuple.Create(400, "{\"error\":\"invalid_grant\"}");
                 return Tuple.Create(200, "{\"access_token\":\"at-" + (TokenCalls + 1) + "\",\"expires_in\":3600}");
             }
             return Tuple.Create(400, "{\"error\":\"unsupported_grant_type\"}");

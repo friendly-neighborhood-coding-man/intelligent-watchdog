@@ -1,6 +1,8 @@
 // Phase 2, milestone 1: read-only discovery of Google Drive files the user explicitly picked.
 // Off unless trial.json has "googleDrive": true. Scope drive.file only: the app sees only files picked in the
-// Google Picker (or created by the app; this app creates none). No file content is read, nothing is written,
+// Google Picker (or created by the app; this app creates none). The Picker is Google's desktop flow: the
+// helper's one Desktop OAuth client opens consent + file selection in the default browser (trigger_onepick)
+// and gets the picked file ids back on its loopback redirect. No Web client, API key or browser-side token. No file content is read, nothing is written,
 // and nothing from Drive is sent to Gemini. See docs/PHASE2_WORKSPACE_DESIGN.md.
 using System;
 using System.Collections.Generic;
@@ -19,15 +21,13 @@ using System.Threading.Tasks;
 
 namespace Watchdog
 {
-    // Values from google-oauth.local.json (gitignored). The client secret of a Desktop client is not confidential
-    // (Google: desktop apps are public clients); it is still kept out of Git and logs.
+    // Values from google-oauth.local.json (gitignored here; in a distributed build the app's own Desktop client is
+    // bundled, so users never create a project or client). A Desktop client is a public client: its "secret" is
+    // not confidential (Google), but it is still kept out of Git and logs.
     public class GoogleConfig
     {
-        public string ClientId { get; set; }          // Desktop app OAuth client (helper, loopback + PKCE)
-        public string ClientSecret { get; set; }      // Desktop client "secret" (not confidential, but not logged)
-        public string WebClientId { get; set; }       // Web application OAuth client (Picker in the companion page)
-        public string ApiKey { get; set; }            // restricted to the Picker API and http://localhost:<port>/*
-        public string ProjectNumber { get; set; }     // the Picker app ID; same project as both clients
+        public string ClientId { get; set; }          // Desktop app OAuth client: the only client the app needs
+        public string ClientSecret { get; set; }      // optional for the token exchange; not confidential
         public string AuthEndpoint { get; set; } = "https://accounts.google.com/o/oauth2/v2/auth";
         public string TokenEndpoint { get; set; } = "https://oauth2.googleapis.com/token";
         public string RevokeEndpoint { get; set; } = "https://oauth2.googleapis.com/revoke";
@@ -40,18 +40,12 @@ namespace Watchdog
             try
             {
                 var c = JsonSerializer.Deserialize<GoogleConfig>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                var missing = new List<string>();
-                if (string.IsNullOrWhiteSpace(c.ClientId)) missing.Add("clientId");
-                if (string.IsNullOrWhiteSpace(c.WebClientId)) missing.Add("webClientId");
-                if (string.IsNullOrWhiteSpace(c.ApiKey)) missing.Add("apiKey");
-                if (string.IsNullOrWhiteSpace(c.ProjectNumber) || !Regex.IsMatch(c.ProjectNumber, @"^\d{6,20}$")) missing.Add("projectNumber (digits)");
-                if (missing.Count > 0) { error = "google-oauth.local.json is missing " + string.Join(", ", missing); return null; }
+                if (c == null || string.IsNullOrWhiteSpace(c.ClientId) || !c.ClientId.EndsWith(".apps.googleusercontent.com")) { error = "google-oauth.local.json is missing clientId (a Desktop app OAuth client id)"; return null; }
                 return c;
             }
             catch (Exception ex) { error = "google-oauth.local.json unreadable: " + ex.Message; return null; }
         }
     }
-
     public static class Pkce
     {
         public static string Base64Url(byte[] b) { return Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_'); }
@@ -130,20 +124,31 @@ namespace Watchdog
 
         public bool Connected { get { return store.Exists; } }
 
+        // Google's desktop Picker: consent and file selection in one browser page. prompt=consent and
+        // trigger_onepick=true are required; allow_multiple lets the user pick several files. Folder selection
+        // (allow_folder_selection) is deliberately not offered: what a picked folder grants is not documented.
+        // PKCE and state are kept from Google's native-app guidance (the Picker adds no redirect restrictions).
         public string BuildAuthUrl(string redirectUri, string state, string challenge)
         {
-            var q = new Dictionary<string, string>
+            var q = new List<KeyValuePair<string, string>>
             {
-                { "client_id", cfg.ClientId }, { "redirect_uri", redirectUri }, { "response_type", "code" }, { "scope", DriveFileScope },
-                { "state", state }, { "code_challenge", challenge }, { "code_challenge_method", "S256" },
-                { "access_type", "offline" }, { "prompt", "consent" }, { "include_granted_scopes", "false" }
+                new KeyValuePair<string, string>("client_id", cfg.ClientId), new KeyValuePair<string, string>("redirect_uri", redirectUri),
+                new KeyValuePair<string, string>("response_type", "code"), new KeyValuePair<string, string>("scope", DriveFileScope),
+                new KeyValuePair<string, string>("access_type", "offline"), new KeyValuePair<string, string>("prompt", "consent"),
+                new KeyValuePair<string, string>("trigger_onepick", "true"), new KeyValuePair<string, string>("allow_multiple", "true"),
+                new KeyValuePair<string, string>("state", state), new KeyValuePair<string, string>("code_challenge", challenge),
+                new KeyValuePair<string, string>("code_challenge_method", "S256")
             };
             return cfg.AuthEndpoint + "?" + string.Join("&", q.Select(kv => kv.Key + "=" + Uri.EscapeDataString(kv.Value)));
         }
 
-        // Opens the consent page in the user's browser (openBrowser), waits for the single redirect on a random
-        // loopback port, checks state, exchanges the code with the PKCE verifier, stores the refresh token.
-        public async Task ConnectAsync(Action<string> openBrowser, TimeSpan timeout, CancellationToken ct = default(CancellationToken))
+        public class PickResult { public List<string> FileIds = new List<string>(); public int Malformed; }
+
+        // Opens Google's consent + Picker page in the user's browser (openBrowser), waits for the one redirect on a
+        // random loopback port, checks state, takes picked_file_ids, exchanges the code with the PKCE verifier and
+        // stores the refresh token. Every run picks more files ("Choose Google Drive files..."); each run returns
+        // a new refresh token for the same drive.file grant, which replaces the stored one.
+        public async Task<PickResult> ConnectAsync(Action<string> openBrowser, TimeSpan timeout, CancellationToken ct = default(CancellationToken))
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
@@ -165,21 +170,28 @@ namespace Watchdog
                         {
                             var q = await ReadRedirect(c, cts.Token);
                             if (q == null) continue;   // favicon or a stray request: keep waiting
-                            string err = Get(q, "error");
-                            if (err != null) { await Reply(c, "Google sign-in was not completed (" + err + "). You can close this tab."); throw new GoogleAuthException("Google sign-in refused: " + err); }
                             if (Get(q, "state") != state) { await Reply(c, "Sign-in check failed. You can close this tab."); throw new GoogleAuthException("Google sign-in state mismatch (ignored)"); }
+                            string err = Get(q, "error");
+                            if (err != null)
+                            {
+                                await Reply(c, err == "access_denied" ? "Cancelled. Nothing was shared with Meeting Supporter. You can close this tab." : "Google sign-in was not completed. You can close this tab.");
+                                throw new GoogleAuthException(err == "access_denied" ? "cancelled; nothing was shared" : "Google sign-in refused: " + err);
+                            }
                             string code = Get(q, "code");
                             if (string.IsNullOrEmpty(code)) { await Reply(c, "No authorization code. You can close this tab."); throw new GoogleAuthException("no authorization code"); }
-                            await Reply(c, "Google Drive is connected to Meeting Supporter. You can close this tab.");
+                            var res = new PickResult();
+                            foreach (var id in (Get(q, "picked_file_ids") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Distinct())
+                                if (DriveIndex.IdPattern.IsMatch(id)) res.FileIds.Add(id); else res.Malformed++;
+                            await Reply(c, res.FileIds.Count > 0 ? "Done: " + res.FileIds.Count + " file(s) shared with Meeting Supporter (names and dates only). You can close this tab." : "Connected, but no files were picked. You can close this tab.");
                             await ExchangeCode(code, verifier, redirect);
-                            return;
+                            if (res.Malformed > 0) Log("google: ignored " + res.Malformed + " malformed picked file id(s)");
+                            return res;
                         }
                     }
                 }
             }
             finally { listener.Stop(); }
         }
-
         static string Get(Dictionary<string, string> q, string k) { string v; return q.TryGetValue(k, out v) ? v : null; }
 
         static async Task<Dictionary<string, string>> ReadRedirect(TcpClient c, CancellationToken ct)
@@ -244,7 +256,7 @@ namespace Watchdog
             }
             store.Save(refresh);
             lock (gate) { accessToken = access; accessExpires = DateTime.UtcNow.AddSeconds(Math.Max(60, Num(j, "expires_in", 3600)) - 60); }
-            Log("google: Drive connected (scope drive.file)");
+            Log("google: Drive authorised (scope drive.file)");
         }
 
         static string Str(JsonElement j, string k) { return j.ValueKind == JsonValueKind.Object && j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null; }
@@ -323,7 +335,10 @@ namespace Watchdog
         public int Count { get { lock (gate) return picked.Count; } }
         public List<PickedFile> Picked() { lock (gate) return picked.Values.Select(p => p).ToList(); }
 
-        // From the Picker (through the paired bridge). Unknown shapes are ignored. Returns how many were added.
+        // Ids from Google's Picker redirect (picked_file_ids). Names and types come with the next refresh.
+        public int AddPickedIds(IEnumerable<string> ids) { return AddPicked((ids ?? new string[0]).Select(i => new PickedFile { Id = i })); }
+
+        // Unknown shapes are ignored. Returns how many were added.
         public int AddPicked(IEnumerable<PickedFile> files)
         {
             int added = 0;
@@ -369,7 +384,8 @@ namespace Watchdog
                 JsonElement j;
                 using (var d = JsonDocument.Parse(await r.Content.ReadAsStringAsync())) j = d.RootElement.Clone();
                 bool trashed = j.TryGetProperty("trashed", out var tv) && tv.ValueKind == JsonValueKind.True;
-                if (trashed) { lock (gate) picked.Remove(id); dropped++; continue; }
+                bool folder = j.TryGetProperty("mimeType", out var fm) && fm.ValueKind == JsonValueKind.String && fm.GetString() == "application/vnd.google-apps.folder";
+                if (trashed || folder) { lock (gate) picked.Remove(id); dropped++; continue; }   // files only
                 string link = j.TryGetProperty("webViewLink", out var lv) && lv.ValueKind == JsonValueKind.String ? lv.GetString() : null;
                 if (link == null || !link.StartsWith("https://")) { LastError = "Drive returned no https link for a picked file"; continue; }
                 lock (gate)
