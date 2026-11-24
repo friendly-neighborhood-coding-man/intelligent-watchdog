@@ -32,3 +32,6 @@ tests/.work/
 
 # Synthetic demo files created by demo\make-demo-files.ps1
 demo-files/
+
+# Google OAuth client settings and API key (Phase 2 Drive); the token itself lives encrypted in %LOCALAPPDATA%\clcx
+google-oauth.local.json

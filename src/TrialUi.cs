@@ -126,11 +126,12 @@ namespace Watchdog
             var p = Card("FILE  ·  " + src + "  ·  \"" + Trunc(query, 40) + "\"", Color.SteelBlue);
             var link = new LinkLabel { Text = Trunc(best.Name, 46), AutoSize = true, Location = new Point(4, 17), Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             link.LinkClicked += (s, e) => Open(best.Path, false);
-            var path = new Label { Text = Trunc(Path.GetDirectoryName(best.Path), 60) + "   " + best.Modified.ToString("ddd MMM d"), AutoSize = true, ForeColor = Color.Gray, Font = new Font("Segoe UI", 7.5f), Location = new Point(4, 37) };
+            bool drive = best.Source == "drive";   // a picked Google Drive file: opens its Google link in the browser, no folder
+            var path = new Label { Text = (drive ? "Google Drive" : Trunc(Path.GetDirectoryName(best.Path), 60)) + "   " + best.Modified.ToString("ddd MMM d"), AutoSize = true, ForeColor = Color.Gray, Font = new Font("Segoe UI", 7.5f), Location = new Point(4, 37) };
             var folder = new LinkLabel { Text = "folder", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             folder.Location = new Point(p.Width - 46, 19);
             folder.LinkClicked += (s, e) => Open(best.Path, true);
-            p.Controls.AddRange(new Control[] { link, path, folder });
+            if (drive) p.Controls.AddRange(new Control[] { link, path }); else p.Controls.AddRange(new Control[] { link, path, folder });
             if (hits.Count > 1)
             {
                 var more = new LinkLabel { Text = "+" + (hits.Count - 1) + " more", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };

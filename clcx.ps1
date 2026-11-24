@@ -230,6 +230,68 @@ public class ClcxHelper : NativeWindow, IDisposable
         }
     }
 
+    // ---- Google Drive, milestone 1 (off unless trial.json "googleDrive": true): read-only metadata of picked files ----
+    public Watchdog.GoogleConfig GConfig;
+    public Watchdog.GoogleAuth GAuth;
+    public Watchdog.DriveIndex Drive;
+
+    public void StartDrive(string configPath, string dataDir)
+    {
+        string err;
+        GConfig = Watchdog.GoogleConfig.Load(configPath, out err);
+        if (GConfig == null) { Log("google: Drive is on in trial.json but " + err + "; Drive stays off"); return; }
+        GAuth = new Watchdog.GoogleAuth(GConfig, new Watchdog.TokenStore(Path.Combine(dataDir, "google-token.bin"))) { Log = Log };
+        Drive = new Watchdog.DriveIndex(Path.Combine(dataDir, "trial", "drive-picked.json"), GAuth, GConfig.DriveBase) { Log = Log };
+        Drive.Changed += () => { if (Files != null) Files.SetExternal("drive", Drive.ToIndexed()); };
+        if (Bridge != null)
+        {
+            Bridge.DriveConfig = () => GAuth != null && GAuth.Connected ? GConfig : null;
+            Bridge.OnDrivePicked = list => { int n = Drive.AddPicked(list); if (n > 0) RefreshDrive(); return n; };
+        }
+        menu.Items.Insert(4, new ToolStripMenuItem("Connect Google Drive...", null, (s, e) => ConnectDrive()));
+        menu.Items.Insert(5, new ToolStripMenuItem("Disconnect Google Drive", null, (s, e) => DisconnectDrive()));
+        Log("google: Drive integration on (" + (GAuth.Connected ? "connected" : "not connected") + ", " + Drive.Count + " picked file(s))");
+        if (GAuth.Connected) RefreshDrive();
+    }
+
+    public void RefreshDrive()
+    {
+        if (Drive == null || GAuth == null || !GAuth.Connected) return;
+        Task.Run(async () =>
+        {
+            try { await Drive.RefreshAsync(); }
+            catch (Watchdog.GoogleAuthException ex) { Log("google: " + ex.Message); if (ex.NeedsReconnect) uiCtx.Post(_ => Notify("Google Drive: " + ex.Message, ToolTipIcon.Warning), null); }
+            catch (Exception ex) { Log("google: Drive refresh failed: " + ex.Message); }
+        });
+    }
+
+    void ConnectDrive()
+    {
+        if (GAuth == null) return;
+        Notify("Opening Google sign-in in your browser (Drive: only files you pick).");
+        Task.Run(async () =>
+        {
+            try
+            {
+                await GAuth.ConnectAsync(url => { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception ex) { Log("google: could not open the browser: " + ex.Message); } }, TimeSpan.FromMinutes(5));
+                uiCtx.Post(_ => Notify("Google Drive connected. Add files with \"Add Drive files\" in the companion page."), null);
+                RefreshDrive();
+            }
+            catch (Exception ex) { Log("google: connect failed: " + ex.Message); uiCtx.Post(_ => Notify("Google Drive: " + ex.Message, ToolTipIcon.Warning), null); }
+        });
+    }
+
+    void DisconnectDrive()
+    {
+        if (GAuth == null) return;
+        Task.Run(async () =>
+        {
+            await GAuth.DisconnectAsync();
+            Drive.Clear();
+            uiCtx.Post(_ => Notify("Google Drive disconnected: access revoked, local token and file list deleted."), null);
+        });
+    }
+
     // Pool thread. The classifier only proposes; the deterministic policy decides; the file index answers.
     Watchdog.Decision OnClassification(Watchdog.Intent intent, Watchdog.BridgeEvent ev)
     {
@@ -363,6 +425,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         {
             Policy.Reset();
             Implicit.Reset();
+            RefreshDrive();   // picked Drive files: current names, trashed or unshared ones drop out
             if (Bridge != null) Bridge.ClearQueue();
             meeting = new MeetingAssist(this);
             meeting.Finished = () => { meeting = null; tray.Text = "clcx: ready"; WriteState(); };
@@ -826,7 +889,7 @@ public class MeetingAssist
             var hits = host.Files != null ? host.Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
             ShowFiles(d.Query, hits, "manual");
         };
-        tpanel.CanOpen = p => host.Files != null && host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p);
+        tpanel.CanOpen = p => host.Files != null && ((host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p)) || (host.Files.External(p) != null && p.StartsWith("https://")));
         tpanel.Show();
         ClassifierChanged();
         if (host.Bridge != null && !host.OnDeviceReady) ShowPairCode();
@@ -1373,7 +1436,7 @@ public class MeetingPanel : Form
 # Compiling the C# above takes up to a minute, so keep the result as a DLL named
 # after the source hash and the PowerShell version; edits to the C# rebuild it.
 # The Trial V0.1 classes (src\TrialCore.cs, src\TrialUi.cs) are compiled in too; they stay idle unless trial.json enables them.
-$trialSources = @('src\TrialCore.cs', 'src\TrialUi.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$trialSources = @('src\TrialCore.cs', 'src\TrialUi.cs', 'src\GoogleDrive.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $refs += @('System.Net.Sockets', 'System.Security.Cryptography', 'System.IO.FileSystem.Watcher', 'System.Threading.ThreadPool') | Where-Object { try { [void][System.Reflection.Assembly]::Load($_); $true } catch { $false } }
 $allText = (@($source) + @($trialSources | ForEach-Object { Get-Content $_ -Raw })) -join "`n"
 $sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($allText + $PSVersionTable.PSVersion))
@@ -1440,6 +1503,8 @@ if ($Trial) {
     $port = if ($Trial.port) { [int]$Trial.port } else { 47613 }
     $folders = [string[]]@($Trial.indexFolders | Where-Object { $_ })
     $h.StartTrial($folders, (Join-Path $dataDir 'trial\file-index.json'), $port, (Join-Path $PSScriptRoot 'companion'))
+    # Google Drive milestone 1: off unless "googleDrive": true. Settings in the gitignored google-oauth.local.json.
+    if ($Trial.googleDrive) { $h.StartDrive((Join-Path $PSScriptRoot 'google-oauth.local.json'), $dataDir) }
 }
 
 if (-not $h.Register()) {

@@ -5,6 +5,7 @@ import { initializeApp } from 'firebase/app';
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource } from 'firebase/ai';
 import { intentSchema, toJsonSchema, SYSTEM_PROMPT, buildPrompt, parseIntent, onDeviceApiPresent } from './classifier.js';
 import { renderWeb, runWebSearch, ensureAppCheck } from './web.js';
+import { setupDrive } from './drive.js';
 import { needsOnDeviceInference } from './preflight.js';
 
 // V0.2 preflight is on in every normal build. Benchmarks build a V0.1-equivalent bundle with
@@ -106,6 +107,7 @@ async function start() {
       $('code').value = '';
       setBadge('bridge', 'paired', 'ok');
       log('Paired with Meeting Supporter.');
+      setupDrive({ api, log, el: $('drive') });   // shows "Add Drive files" only when the helper has Google Drive on
     }
     await stage('report-start', () => api('/api/status', { classifier: 'initializing', detail: 'stage pair done' }));
     // 2. Firebase app + AI Logic. Config is read at runtime from the gitignored local file.

@@ -1,0 +1,441 @@
+// Phase 2, milestone 1: read-only discovery of Google Drive files the user explicitly picked.
+// Off unless trial.json has "googleDrive": true. Scope drive.file only: the app sees only files picked in the
+// Google Picker (or created by the app; this app creates none). No file content is read, nothing is written,
+// and nothing from Drive is sent to Gemini. See docs/PHASE2_WORKSPACE_DESIGN.md.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Watchdog
+{
+    // Values from google-oauth.local.json (gitignored). The client secret of a Desktop client is not confidential
+    // (Google: desktop apps are public clients); it is still kept out of Git and logs.
+    public class GoogleConfig
+    {
+        public string ClientId { get; set; }          // Desktop app OAuth client (helper, loopback + PKCE)
+        public string ClientSecret { get; set; }      // Desktop client "secret" (not confidential, but not logged)
+        public string WebClientId { get; set; }       // Web application OAuth client (Picker in the companion page)
+        public string ApiKey { get; set; }            // restricted to the Picker API and http://localhost:<port>/*
+        public string ProjectNumber { get; set; }     // the Picker app ID; same project as both clients
+        public string AuthEndpoint { get; set; } = "https://accounts.google.com/o/oauth2/v2/auth";
+        public string TokenEndpoint { get; set; } = "https://oauth2.googleapis.com/token";
+        public string RevokeEndpoint { get; set; } = "https://oauth2.googleapis.com/revoke";
+        public string DriveBase { get; set; } = "https://www.googleapis.com/drive/v3/";
+
+        public static GoogleConfig Load(string path, out string error)
+        {
+            error = null;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) { error = "google-oauth.local.json not found"; return null; }
+            try
+            {
+                var c = JsonSerializer.Deserialize<GoogleConfig>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                var missing = new List<string>();
+                if (string.IsNullOrWhiteSpace(c.ClientId)) missing.Add("clientId");
+                if (string.IsNullOrWhiteSpace(c.WebClientId)) missing.Add("webClientId");
+                if (string.IsNullOrWhiteSpace(c.ApiKey)) missing.Add("apiKey");
+                if (string.IsNullOrWhiteSpace(c.ProjectNumber) || !Regex.IsMatch(c.ProjectNumber, @"^\d{6,20}$")) missing.Add("projectNumber (digits)");
+                if (missing.Count > 0) { error = "google-oauth.local.json is missing " + string.Join(", ", missing); return null; }
+                return c;
+            }
+            catch (Exception ex) { error = "google-oauth.local.json unreadable: " + ex.Message; return null; }
+        }
+    }
+
+    public static class Pkce
+    {
+        public static string Base64Url(byte[] b) { return Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_'); }
+        public static string NewVerifier() { var b = new byte[48]; RandomNumberGenerator.Fill(b); return Base64Url(b); }   // 64 chars
+        public static string Challenge(string verifier) { return Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))); }
+        public static string NewState() { var b = new byte[24]; RandomNumberGenerator.Fill(b); return Base64Url(b); }
+    }
+
+    // Windows DPAPI (current user) through crypt32, so no extra assembly is needed.
+    public static class Dpapi
+    {
+        [StructLayout(LayoutKind.Sequential)] struct Blob { public int Size; public IntPtr Data; }
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool CryptProtectData(ref Blob input, string desc, IntPtr entropy, IntPtr reserved, IntPtr prompt, int flags, ref Blob output);
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool CryptUnprotectData(ref Blob input, IntPtr desc, IntPtr entropy, IntPtr reserved, IntPtr prompt, int flags, ref Blob output);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr h);
+        const int UiForbidden = 0x1;
+
+        static byte[] Run(byte[] data, bool protect)
+        {
+            var input = new Blob { Size = data.Length, Data = Marshal.AllocHGlobal(Math.Max(1, data.Length)) };
+            var output = new Blob();
+            try
+            {
+                Marshal.Copy(data, 0, input.Data, data.Length);
+                bool ok = protect ? CryptProtectData(ref input, "clcx google", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, UiForbidden, ref output)
+                                  : CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, UiForbidden, ref output);
+                if (!ok) throw new CryptographicException("DPAPI " + (protect ? "protect" : "unprotect") + " failed (" + Marshal.GetLastWin32Error() + ")");
+                var r = new byte[output.Size];
+                Marshal.Copy(output.Data, r, 0, output.Size);
+                return r;
+            }
+            finally { Marshal.FreeHGlobal(input.Data); if (output.Data != IntPtr.Zero) LocalFree(output.Data); }
+        }
+        public static byte[] Protect(byte[] d) { return Run(d, true); }
+        public static byte[] Unprotect(byte[] d) { return Run(d, false); }
+    }
+
+    // The refresh token, encrypted for the current Windows user. Never logged, never sent to the companion.
+    public class TokenStore
+    {
+        public readonly string Path;
+        public TokenStore(string path) { Path = path; }
+        public bool Exists { get { return File.Exists(Path); } }
+        public void Save(string refreshToken)
+        {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path));
+            string tmp = Path + ".tmp";
+            File.WriteAllBytes(tmp, Dpapi.Protect(Encoding.UTF8.GetBytes(refreshToken)));
+            File.Move(tmp, Path, true);
+        }
+        public string Load() { return Exists ? Encoding.UTF8.GetString(Dpapi.Unprotect(File.ReadAllBytes(Path))) : null; }
+        public void Delete() { try { if (Exists) File.Delete(Path); } catch { } }
+    }
+
+    public class GoogleAuthException : Exception { public readonly bool NeedsReconnect; public GoogleAuthException(string m, bool reconnect = false) : base(m) { NeedsReconnect = reconnect; } }
+
+    // Desktop OAuth: authorization code + PKCE (S256) with a loopback redirect to 127.0.0.1 (Google's recommended
+    // method for Windows desktop apps). Only the drive.file scope is ever requested.
+    public class GoogleAuth
+    {
+        public const string DriveFileScope = "https://www.googleapis.com/auth/drive.file";
+        readonly GoogleConfig cfg;
+        readonly TokenStore store;
+        readonly HttpClient http;
+        readonly object gate = new object();
+        string accessToken;
+        DateTime accessExpires = DateTime.MinValue;
+        public Action<string> Log = s => { };
+
+        public GoogleAuth(GoogleConfig cfg, TokenStore store, HttpClient http = null)
+        {
+            this.cfg = cfg; this.store = store; this.http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        }
+
+        public bool Connected { get { return store.Exists; } }
+
+        public string BuildAuthUrl(string redirectUri, string state, string challenge)
+        {
+            var q = new Dictionary<string, string>
+            {
+                { "client_id", cfg.ClientId }, { "redirect_uri", redirectUri }, { "response_type", "code" }, { "scope", DriveFileScope },
+                { "state", state }, { "code_challenge", challenge }, { "code_challenge_method", "S256" },
+                { "access_type", "offline" }, { "prompt", "consent" }, { "include_granted_scopes", "false" }
+            };
+            return cfg.AuthEndpoint + "?" + string.Join("&", q.Select(kv => kv.Key + "=" + Uri.EscapeDataString(kv.Value)));
+        }
+
+        // Opens the consent page in the user's browser (openBrowser), waits for the single redirect on a random
+        // loopback port, checks state, exchanges the code with the PKCE verifier, stores the refresh token.
+        public async Task ConnectAsync(Action<string> openBrowser, TimeSpan timeout, CancellationToken ct = default(CancellationToken))
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                string redirect = "http://127.0.0.1:" + port;
+                string verifier = Pkce.NewVerifier(), state = Pkce.NewState();
+                openBrowser(BuildAuthUrl(redirect, state, Pkce.Challenge(verifier)));
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    cts.CancelAfter(timeout);
+                    while (true)
+                    {
+                        TcpClient c;
+                        try { c = await listener.AcceptTcpClientAsync(cts.Token); }
+                        catch (OperationCanceledException) { throw new GoogleAuthException("Google sign-in timed out"); }
+                        using (c)
+                        {
+                            var q = await ReadRedirect(c, cts.Token);
+                            if (q == null) continue;   // favicon or a stray request: keep waiting
+                            string err = Get(q, "error");
+                            if (err != null) { await Reply(c, "Google sign-in was not completed (" + err + "). You can close this tab."); throw new GoogleAuthException("Google sign-in refused: " + err); }
+                            if (Get(q, "state") != state) { await Reply(c, "Sign-in check failed. You can close this tab."); throw new GoogleAuthException("Google sign-in state mismatch (ignored)"); }
+                            string code = Get(q, "code");
+                            if (string.IsNullOrEmpty(code)) { await Reply(c, "No authorization code. You can close this tab."); throw new GoogleAuthException("no authorization code"); }
+                            await Reply(c, "Google Drive is connected to Meeting Supporter. You can close this tab.");
+                            await ExchangeCode(code, verifier, redirect);
+                            return;
+                        }
+                    }
+                }
+            }
+            finally { listener.Stop(); }
+        }
+
+        static string Get(Dictionary<string, string> q, string k) { string v; return q.TryGetValue(k, out v) ? v : null; }
+
+        static async Task<Dictionary<string, string>> ReadRedirect(TcpClient c, CancellationToken ct)
+        {
+            var s = c.GetStream();
+            var buf = new byte[8192]; int n = 0;
+            while (n < buf.Length)
+            {
+                int k = await s.ReadAsync(buf, n, buf.Length - n, ct);
+                if (k <= 0) break;
+                n += k;
+                if (Encoding.ASCII.GetString(buf, 0, n).Contains("\r\n\r\n")) break;
+            }
+            string head = Encoding.ASCII.GetString(buf, 0, n);
+            var m = Regex.Match(head, @"^GET (/[^ ?]*)(\?[^ ]*)? HTTP/1\.[01]");
+            if (!m.Success || m.Groups[1].Value != "/" || !m.Groups[2].Success) { await Reply(c, "", 404); return null; }
+            var q = new Dictionary<string, string>();
+            foreach (var part in m.Groups[2].Value.TrimStart('?').Split('&'))
+            {
+                int eq = part.IndexOf('='); if (eq <= 0) continue;
+                q[Uri.UnescapeDataString(part.Substring(0, eq))] = Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
+            }
+            return q;
+        }
+
+        static async Task Reply(TcpClient c, string text, int code = 200)
+        {
+            var body = Encoding.UTF8.GetBytes("<!doctype html><meta charset=utf-8><title>Meeting Supporter</title><p>" + WebUtility.HtmlEncode(text) + "</p>");
+            var head = Encoding.ASCII.GetBytes("HTTP/1.1 " + code + (code == 200 ? " OK" : " Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length + "\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n");
+            try { var s = c.GetStream(); await s.WriteAsync(head, 0, head.Length); await s.WriteAsync(body, 0, body.Length); } catch { }
+        }
+
+        async Task<JsonElement> PostForm(string url, Dictionary<string, string> form)
+        {
+            HttpResponseMessage r;
+            try { r = await http.PostAsync(url, new FormUrlEncodedContent(form)); }
+            catch (Exception ex) { throw new GoogleAuthException("Google unreachable: " + ex.Message); }
+            string body = await r.Content.ReadAsStringAsync();
+            JsonElement j;
+            try { using (var d = JsonDocument.Parse(string.IsNullOrEmpty(body) ? "{}" : body)) j = d.RootElement.Clone(); } catch { j = default(JsonElement); }
+            if (!r.IsSuccessStatusCode)
+            {
+                string e = j.ValueKind == JsonValueKind.Object && j.TryGetProperty("error", out var ev) && ev.ValueKind == JsonValueKind.String ? ev.GetString() : ((int)r.StatusCode).ToString();
+                throw new GoogleAuthException("Google token endpoint: " + e, e == "invalid_grant");
+            }
+            return j;
+        }
+
+        async Task ExchangeCode(string code, string verifier, string redirect)
+        {
+            var form = new Dictionary<string, string> { { "code", code }, { "client_id", cfg.ClientId }, { "redirect_uri", redirect }, { "grant_type", "authorization_code" }, { "code_verifier", verifier } };
+            if (!string.IsNullOrEmpty(cfg.ClientSecret)) form["client_secret"] = cfg.ClientSecret;
+            var j = await PostForm(cfg.TokenEndpoint, form);
+            string refresh = Str(j, "refresh_token"), access = Str(j, "access_token"), scope = Str(j, "scope") ?? "";
+            if (string.IsNullOrEmpty(refresh) || string.IsNullOrEmpty(access)) throw new GoogleAuthException("Google did not return tokens");
+            // Refuse a grant broader than drive.file (for example include_granted_scopes merged older grants).
+            var scopes = scope.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (scopes.Length > 0 && scopes.Any(s => s != DriveFileScope))
+            {
+                await RevokeQuiet(refresh);
+                throw new GoogleAuthException("Google granted more than drive.file (" + scopes.Length + " scopes); refused and revoked");
+            }
+            store.Save(refresh);
+            lock (gate) { accessToken = access; accessExpires = DateTime.UtcNow.AddSeconds(Math.Max(60, Num(j, "expires_in", 3600)) - 60); }
+            Log("google: Drive connected (scope drive.file)");
+        }
+
+        static string Str(JsonElement j, string k) { return j.ValueKind == JsonValueKind.Object && j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null; }
+        static int Num(JsonElement j, string k, int dflt) { return j.ValueKind == JsonValueKind.Object && j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : dflt; }
+
+        // A valid access token, refreshed when needed. invalid_grant (revoked, or the 7-day Testing-mode expiry)
+        // deletes the stored token and asks for a reconnect.
+        public async Task<string> AccessTokenAsync()
+        {
+            lock (gate) if (accessToken != null && DateTime.UtcNow < accessExpires) return accessToken;
+            string refresh = store.Load();
+            if (refresh == null) throw new GoogleAuthException("Google Drive is not connected", true);
+            var form = new Dictionary<string, string> { { "client_id", cfg.ClientId }, { "refresh_token", refresh }, { "grant_type", "refresh_token" } };
+            if (!string.IsNullOrEmpty(cfg.ClientSecret)) form["client_secret"] = cfg.ClientSecret;
+            JsonElement j;
+            try { j = await PostForm(cfg.TokenEndpoint, form); }
+            catch (GoogleAuthException ex) when (ex.NeedsReconnect) { store.Delete(); Log("google: sign-in expired or revoked; reconnect Google Drive"); throw new GoogleAuthException("Google Drive sign-in expired or was revoked; reconnect it", true); }
+            string access = Str(j, "access_token");
+            if (string.IsNullOrEmpty(access)) throw new GoogleAuthException("Google did not return an access token");
+            lock (gate) { accessToken = access; accessExpires = DateTime.UtcNow.AddSeconds(Math.Max(60, Num(j, "expires_in", 3600)) - 60); }
+            return access;
+        }
+
+        public void ForgetAccessToken() { lock (gate) { accessToken = null; accessExpires = DateTime.MinValue; } }
+
+        async Task RevokeQuiet(string token)
+        {
+            try { await http.PostAsync(cfg.RevokeEndpoint, new FormUrlEncodedContent(new Dictionary<string, string> { { "token", token } })); } catch { }
+        }
+
+        // Revokes the grant at Google (best effort) and always deletes the local token.
+        public async Task DisconnectAsync()
+        {
+            string refresh = null;
+            try { refresh = store.Load(); } catch { }
+            if (refresh != null) await RevokeQuiet(refresh);
+            store.Delete();
+            ForgetAccessToken();
+            Log("google: Drive disconnected (token revoked and deleted)");
+        }
+    }
+
+    public class PickedFile
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string MimeType { get; set; }
+        public string WebViewLink { get; set; }
+        public DateTime Modified { get; set; }
+        public DateTime PickedAt { get; set; }
+    }
+
+    // The files the user picked, and their current metadata from Drive. Only ids the user picked are ever asked
+    // for; nothing is listed or searched in Drive. Stored in %LOCALAPPDATA% (names and ids only, no content).
+    public class DriveIndex
+    {
+        public static readonly Regex IdPattern = new Regex(@"^[A-Za-z0-9_-]{10,200}$", RegexOptions.Compiled);
+        public const int MaxPicked = 500;
+        readonly string storePath;
+        readonly GoogleAuth auth;
+        readonly HttpClient http;
+        readonly string driveBase;
+        readonly object gate = new object();
+        readonly Dictionary<string, PickedFile> picked = new Dictionary<string, PickedFile>(StringComparer.Ordinal);
+        public Action<string> Log = s => { };
+        public event Action Changed;
+        public string LastError;
+
+        public DriveIndex(string storePath, GoogleAuth auth, string driveBase, HttpClient http = null)
+        {
+            this.storePath = storePath; this.auth = auth; this.driveBase = driveBase.EndsWith("/") ? driveBase : driveBase + "/";
+            this.http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            Load();
+        }
+
+        public int Count { get { lock (gate) return picked.Count; } }
+        public List<PickedFile> Picked() { lock (gate) return picked.Values.Select(p => p).ToList(); }
+
+        // From the Picker (through the paired bridge). Unknown shapes are ignored. Returns how many were added.
+        public int AddPicked(IEnumerable<PickedFile> files)
+        {
+            int added = 0;
+            lock (gate)
+                foreach (var f in files ?? new PickedFile[0])
+                {
+                    if (f == null || f.Id == null || !IdPattern.IsMatch(f.Id)) continue;
+                    if (f.MimeType == "application/vnd.google-apps.folder") continue;   // file selection only (see design section 6)
+                    if (!picked.ContainsKey(f.Id) && picked.Count >= MaxPicked) break;
+                    if (!picked.ContainsKey(f.Id)) added++;
+                    picked[f.Id] = new PickedFile { Id = f.Id, Name = TextNorm.Clean(f.Name, 200), MimeType = TextNorm.Clean(f.MimeType, 100), PickedAt = DateTime.UtcNow };
+                }
+            if (added > 0) { Save(); Log("google: " + added + " Drive file(s) added by the user"); }
+            return added;
+        }
+
+        public bool Remove(string id) { bool r; lock (gate) r = picked.Remove(id); if (r) { Save(); Changed?.Invoke(); } return r; }
+        public void Clear() { lock (gate) picked.Clear(); Save(); Changed?.Invoke(); }
+
+        // files.get for each picked id. 404 (deleted, or access withdrawn) and trashed files drop out; a 401 refreshes
+        // the token once; other errors keep the last known entry and report the error.
+        public async Task<int> RefreshAsync(CancellationToken ct = default(CancellationToken))
+        {
+            LastError = null;
+            List<string> ids; lock (gate) ids = picked.Keys.ToList();
+            int ok = 0, dropped = 0;
+            foreach (var id in ids)
+            {
+                ct.ThrowIfCancellationRequested();
+                HttpResponseMessage r = null;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    string token = await auth.AccessTokenAsync();
+                    var req = new HttpRequestMessage(HttpMethod.Get, driveBase + "files/" + Uri.EscapeDataString(id) + "?fields=id,name,mimeType,modifiedTime,webViewLink,trashed&supportsAllDrives=true");
+                    req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                    try { r = await http.SendAsync(req, ct); }
+                    catch (Exception ex) when (!(ex is OperationCanceledException)) { LastError = "Drive unreachable: " + ex.Message; Log("google: " + LastError); return ok; }
+                    if (r.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) { auth.ForgetAccessToken(); continue; }
+                    break;
+                }
+                if (r.StatusCode == HttpStatusCode.NotFound) { lock (gate) picked.Remove(id); dropped++; continue; }
+                if (!r.IsSuccessStatusCode) { LastError = "Drive answered " + (int)r.StatusCode + " for a picked file"; continue; }
+                JsonElement j;
+                using (var d = JsonDocument.Parse(await r.Content.ReadAsStringAsync())) j = d.RootElement.Clone();
+                bool trashed = j.TryGetProperty("trashed", out var tv) && tv.ValueKind == JsonValueKind.True;
+                if (trashed) { lock (gate) picked.Remove(id); dropped++; continue; }
+                string link = j.TryGetProperty("webViewLink", out var lv) && lv.ValueKind == JsonValueKind.String ? lv.GetString() : null;
+                if (link == null || !link.StartsWith("https://")) { LastError = "Drive returned no https link for a picked file"; continue; }
+                lock (gate)
+                {
+                    PickedFile p;
+                    if (!picked.TryGetValue(id, out p)) continue;
+                    if (j.TryGetProperty("name", out var nv) && nv.ValueKind == JsonValueKind.String) p.Name = TextNorm.Clean(nv.GetString(), 200);
+                    if (j.TryGetProperty("mimeType", out var mv) && mv.ValueKind == JsonValueKind.String) p.MimeType = mv.GetString();
+                    if (j.TryGetProperty("modifiedTime", out var dv) && dv.ValueKind == JsonValueKind.String && DateTime.TryParse(dv.GetString(), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var when)) p.Modified = when.ToLocalTime();
+                    p.WebViewLink = link;
+                }
+                ok++;
+            }
+            Save();
+            Log("google: Drive metadata refreshed for " + ok + " picked file(s)" + (dropped > 0 ? ", " + dropped + " removed (deleted, trashed or no longer shared)" : "") + (LastError != null ? "; " + LastError : ""));
+            Changed?.Invoke();
+            return ok;
+        }
+
+        static string ExtFor(string mime, string name)
+        {
+            switch (mime ?? "")
+            {
+                case "application/vnd.google-apps.document": return ".gdoc";
+                case "application/vnd.google-apps.spreadsheet": return ".gsheet";
+                case "application/vnd.google-apps.presentation": return ".gslides";
+            }
+            return System.IO.Path.GetExtension(name ?? "");
+        }
+
+        // Entries for FileIndex: Path is the https web link (opened in the browser), Source "drive".
+        public List<IndexedFile> ToIndexed()
+        {
+            lock (gate)
+                return picked.Values.Where(p => !string.IsNullOrEmpty(p.WebViewLink)).Select(p =>
+                {
+                    string ext = ExtFor(p.MimeType, p.Name);
+                    string name = p.Name ?? p.Id;
+                    if (ext.StartsWith(".g") && !name.EndsWith(ext)) name += ext;   // "Q3 plan" (Google Doc) -> "Q3 plan.gdoc"
+                    return new IndexedFile { Id = "gd-" + p.Id.Substring(0, Math.Min(10, p.Id.Length)), Name = name, Path = p.WebViewLink, Ext = ext, Modified = p.Modified, Size = 0, LastSeen = DateTime.Now, Source = "drive" };
+                }).ToList();
+        }
+
+        void Load()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(storePath) || !File.Exists(storePath)) return;
+                var list = JsonSerializer.Deserialize<List<PickedFile>>(File.ReadAllText(storePath));
+                lock (gate) foreach (var p in list ?? new List<PickedFile>()) if (p != null && p.Id != null && IdPattern.IsMatch(p.Id)) picked[p.Id] = p;
+            }
+            catch (Exception ex) { Log("google: picked-file list unreadable, starting empty: " + ex.Message); }
+        }
+
+        void Save()
+        {
+            if (string.IsNullOrEmpty(storePath)) return;
+            try
+            {
+                List<PickedFile> list; lock (gate) list = picked.Values.ToList();
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(storePath));
+                string tmp = storePath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(list));
+                File.Move(tmp, storePath, true);
+            }
+            catch (Exception ex) { Log("google: could not save the picked-file list: " + ex.Message); }
+        }
+    }
+}

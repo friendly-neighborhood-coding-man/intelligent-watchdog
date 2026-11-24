@@ -5,10 +5,10 @@ if (-not ('Watchdog.FileIndex' -as [type])) {
     $refs = 'System.Runtime', 'System.Collections', 'System.Linq', 'System.Text.Json', 'System.Text.RegularExpressions', 'System.Net.Primitives',
             'System.Net.Sockets', 'System.Security.Cryptography', 'System.Threading', 'System.Memory', 'System.IO.FileSystem.Watcher',
             'System.ComponentModel.Primitives', 'System.Diagnostics.Process', 'System.Collections.Concurrent', 'System.Threading.Thread',
-            'System.Text.Encoding.Extensions', 'System.Threading.Tasks', 'System.Threading.ThreadPool', 'System.Private.CoreLib', 'netstandard'
+            'System.Text.Encoding.Extensions', 'System.Threading.Tasks', 'System.Threading.ThreadPool', 'System.Private.CoreLib', 'netstandard', 'System.Net.Http', 'System.Runtime.InteropServices'
     $refs = $refs | Where-Object { try { [void][Reflection.Assembly]::Load($_); $true } catch { $false } }
     # PowerShell script blocks can't safely run on the bridge's pool threads, so the tests use C# sinks (TestSink.cs).
-    Add-Type -Path (Join-Path $script:Root 'src\TrialCore.cs'), (Join-Path $PSScriptRoot 'TestSink.cs') -ReferencedAssemblies $refs
+    Add-Type -Path (@((Join-Path $script:Root 'src\TrialCore.cs'), (Join-Path $script:Root 'src\GoogleDrive.cs'), (Join-Path $PSScriptRoot 'TestSink.cs')) + @($ExtraTestSources | Where-Object { $_ })) -ReferencedAssemblies $refs
 }
 
 $script:Failures = 0; $script:Passes = 0

@@ -133,3 +133,42 @@ These stay separate controls. Content fetched from Workspace is **never** sent t
 4. Folder behaviour test: pick one synthetic folder with folder selection temporarily enabled in a test build, and record what `files.list` with `'<id>' in parents` returns. Folder support is decided from that result.
 
 **Not in milestone 1:** reading document text (milestone 2: Docs, Sheets and Slides), Calendar (milestone 3), any write action, any Gemini use of Drive content.
+
+## 8. Milestone 1 status (2026-11-25): built and tested against mocks, not yet run against Google
+
+**Built (local commits, flag `googleDrive` off by default):**
+- **`src/GoogleDrive.cs`:**
+  - `GoogleConfig`, loaded from the gitignored `google-oauth.local.json`.
+  - `Pkce` (S256).
+  - `Dpapi` / `TokenStore`, the encrypted refresh token.
+  - `GoogleAuth`: loopback and PKCE, state check, and refusal and revocation of any grant broader than `drive.file`. Refresh, with `invalid_grant` (revoked, or the 7-day Testing expiry) deleting the token and asking for a reconnect. Revoke.
+  - `DriveIndex`: picked ids only, `files.get` with metadata fields only, trashed and 404 files dropped, one retry on 401. Google Docs, Sheets and Slides become `<title>.gdoc`, `.gsheet` and `.gslides`.
+- **`FileIndex.SetExternal`:** Drive entries are searchable and work with the implicit matcher. They are never saved in the local index or checked on disk. Cards say "Google Drive" and open the https link.
+- **Bridge:**
+  - `GET /api/drive-config` returns only the Picker's public settings, and only when Drive is on and connected.
+  - `POST /api/drive-picked` takes ids, names and types; folders are dropped.
+  - With Drive on, the companion page's CSP allows the Picker and Identity Services hosts, and its COOP becomes `same-origin-allow-popups`. With Drive off the headers are unchanged.
+- **Companion:** `src/drive.js` adds an "Add Drive files..." button, shown only when Drive is on. It loads the Google scripts on click only. The Picker token stays in page memory. Folders are not selectable, and multi-select is on.
+- **Helper:** tray "Connect Google Drive..." / "Disconnect Google Drive". Picked files refresh at helper start and at each meeting start.
+- **Settings:** `trial.ps1 -GoogleDrive on|off`, and `-Status` shows the config and connection state. A placeholder-only template is in `google-oauth.example.json`.
+
+**Tests (all local, no Google):**
+- `tests\google-drive.tests.ps1`: 44 passed, 0 failed, against `tests\FakeGoogle.cs`, a loopback fake of the token, revoke and Drive endpoints that also plays the browser. It covers:
+  - the PKCE RFC 7636 vector, state, consent declined, broader grant, timeout
+  - DPAPI storage, and no secrets in logs
+  - files.get only, no listing, search or download
+  - token renewal, trashed and 404 files, persistence
+  - search, cards and implicit matching
+  - the bridge headers and endpoints
+  - disconnect and `invalid_grant`
+- `companion test/drive.tests.mjs`: 3 Picker wiring tests (files only, multi-select, app ID, settings).
+- All earlier suites still pass:
+  - trial-core: 137
+  - companion: 29 in total, including the 3 above
+  - build: PASS
+  - browser e2e: 2 of 2
+- Live helper: with Drive on and no config, the helper logs "Drive stays off" and runs normally.
+
+**Not done, and needs the operator (stop point):**
+1. The Google Cloud Console setup (section 4) and `google-oauth.local.json`.
+2. Live checks 1 to 4 from section 7, with a test account and synthetic files only. The CSP host list for the Picker comes from Google's docs and has not been seen working in a browser. If the Picker is blocked, the companion's console will name the missing host.

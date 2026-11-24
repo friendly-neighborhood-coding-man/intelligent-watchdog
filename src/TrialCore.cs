@@ -107,6 +107,7 @@ namespace Watchdog
         public DateTime Modified { get; set; }
         public long Size { get; set; }
         public DateTime LastSeen { get; set; }
+        public string Source { get; set; }   // null = local file; "drive" = a Google Drive file the user picked (Path is its https link)
         internal List<string> nameTok, dirTok, titleTok;
         internal string typeTok;
     }
@@ -178,7 +179,21 @@ namespace Watchdog
         public bool InScope(string path) { return Roots.Any(r => IsUnder(path, r)); }
 
         public int Count { get { lock (gate) return byPath.Count; } }
-        public List<IndexedFile> Snapshot() { lock (gate) return byPath.Values.ToList(); }
+        public List<IndexedFile> Snapshot() { lock (gate) return byPath.Values.Concat(external.Values).ToList(); }
+
+        // Entries that are not local files (Google Drive files the user picked). Replaced as a whole per source, never
+        // saved in the local index file, never checked on disk; the caller keeps them current.
+        readonly Dictionary<string, IndexedFile> external = new Dictionary<string, IndexedFile>(StringComparer.Ordinal);
+        public void SetExternal(string source, IEnumerable<IndexedFile> files)
+        {
+            lock (gate)
+            {
+                foreach (var k in external.Where(kv => kv.Value.Source == source).Select(kv => kv.Key).ToList()) external.Remove(k);
+                foreach (var f in files ?? new IndexedFile[0]) { if (f == null || string.IsNullOrEmpty(f.Path)) continue; f.Source = source; Prepare(f); f.dirTok = new List<string> { source }; external[f.Path] = f; }
+            }
+            Changed?.Invoke();
+        }
+        public IndexedFile External(string path) { lock (gate) { IndexedFile f; return path != null && external.TryGetValue(path, out f) ? f : null; } }
         public IndexedFile ByPath(string p) { lock (gate) { IndexedFile f; return byPath.TryGetValue(p, out f) ? f : null; } }
         public IndexedFile ById(string id) { lock (gate) return byPath.Values.FirstOrDefault(f => f.Id == id); }
 
@@ -471,7 +486,7 @@ namespace Watchdog
             bool yesterday = q.Contains("yesterday"), today = q.Contains("today");
             var content = q.Where(t => !TextNorm.Weekdays.Contains(t) && t != "latest" && t != "newest" && t != "recent" && t != "last" && t != "current" && t != "today" && t != "yesterday" && t != "week" && t != "month").ToList();
             List<IndexedFile> files;
-            lock (gate) files = byPath.Values.ToList();
+            lock (gate) files = byPath.Values.Concat(external.Values).ToList();
             foreach (var f in files)
             {
                 double s = 0; int matched = 0, nameHits = 0, typeHits = 0; var why = new List<string>();
@@ -508,7 +523,7 @@ namespace Watchdog
             foreach (var h in ranked)
             {
                 if (outl.Count >= max) break;
-                if (!File.Exists(h.File.Path)) { lock (gate) byPath.Remove(h.File.Path); ScheduleReconcile(500); continue; }   // stale: never show a missing file
+                if (h.File.Source == null && !File.Exists(h.File.Path)) { lock (gate) byPath.Remove(h.File.Path); ScheduleReconcile(500); continue; }   // stale: never show a missing file
                 outl.Add(h);
             }
             return outl;
@@ -681,7 +696,7 @@ namespace Watchdog
                 {
                     var g = span.ToList();
                     if (g.Any(c => c.ExtSaid)) g = g.Where(c => c.ExtSaid).ToList();   // the spoken extension narrows it down
-                    g = g.Where(c => exists(c.F.Path)).ToList();                           // never offer a missing file
+                    g = g.Where(c => c.F.Source == "drive" || exists(c.F.Path)).ToList();   // never offer a missing local file (Drive entries are kept current by DriveIndex)
                     if (g.Count == 0) continue;
                     var r = new ImplicitRef { Title = Path.GetFileNameWithoutExtension(g[0].F.Name), Files = g.Select(c => c.F).ToList() };
                     if (IntentPolicy.LooksLikeFileRequest(sentence)) { r.Status = "suppressed"; r.Reason = "explicit_request"; }   // the explicit pathway owns it
@@ -946,6 +961,9 @@ namespace Watchdog
         public Action<JsonElement> OnWebResult;
         public Func<bool> CloudEnabled = () => false;
         public Func<bool> MeetingActive = () => false;
+        // Google Drive (milestone 1, off by default): the Picker's public settings and the handler for picked files.
+        public Func<GoogleConfig> DriveConfig = () => null;
+        public Func<List<PickedFile>, int> OnDrivePicked;
 
         TcpListener v4, v6;
         CancellationTokenSource cts = new CancellationTokenSource();
@@ -1096,16 +1114,26 @@ namespace Watchdog
             }
         }
 
-        static async Task Write(NetworkStream s, int code, string ctype, byte[] body)
+        async Task Write(NetworkStream s, int code, string ctype, byte[] body)
         {
             string reason = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 409 ? "Conflict" : code == 413 ? "Payload Too Large" : code == 429 ? "Too Many Requests" : "Error";
             var sb = new StringBuilder();
             sb.Append("HTTP/1.1 ").Append(code).Append(' ').Append(reason).Append("\r\n");
             sb.Append("Content-Type: ").Append(ctype).Append("\r\n");
             sb.Append("Content-Length: ").Append(body.Length).Append("\r\n");
-            sb.Append("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nCross-Origin-Opener-Policy: same-origin\r\nConnection: close\r\n");
+            sb.Append("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nCross-Origin-Opener-Policy: " + (DriveConfig() != null ? "same-origin-allow-popups" : "same-origin") + "\r\nConnection: close\r\n");
             if (ctype.StartsWith("text/html"))
-                sb.Append("Content-Security-Policy: default-src 'self'; script-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/; frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/; connect-src 'self' https://firebasevertexai.googleapis.com https://firebaseappcheck.googleapis.com https://content-firebaseappcheck.googleapis.com https://www.google.com/recaptcha/; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n");
+            {
+                // With Google Drive on, the page may load the Google Picker (apis.google.com), Google Identity Services
+                // (accounts.google.com/gsi) and frame docs.google.com; the sign-in popup needs same-origin-allow-popups.
+                // With Drive off (default) the policy is exactly as before.
+                bool drive = DriveConfig() != null;
+                string gScript = drive ? " https://apis.google.com https://accounts.google.com/gsi/client" : "";
+                string gFrame = drive ? " https://docs.google.com https://drive.google.com https://accounts.google.com" : "";
+                string gConnect = drive ? " https://www.googleapis.com https://accounts.google.com/gsi/" : "";
+                string gStyle = drive ? " https://accounts.google.com/gsi/style" : "";
+                sb.Append("Content-Security-Policy: default-src 'self'; script-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/" + gScript + "; frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/" + gFrame + "; connect-src 'self' https://firebasevertexai.googleapis.com https://firebaseappcheck.googleapis.com https://content-firebaseappcheck.googleapis.com https://www.google.com/recaptcha/" + gConnect + "; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'" + gStyle + "; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n");
+            }
             sb.Append("\r\n");
             var head = Encoding.ASCII.GetBytes(sb.ToString());
             await s.WriteAsync(head, 0, head.Length);
@@ -1153,6 +1181,14 @@ namespace Watchdog
             LastSeen = DateTime.UtcNow;
 
             if (r.Method == "GET" && r.Path == "/api/events") return await Events(r);
+            if (r.Method == "GET" && r.Path == "/api/drive-config")
+            {
+                // Only the Picker's public settings: web client id, API key, project number. Never the Desktop client
+                // secret, never a token.
+                var gc = DriveConfig();
+                if (gc == null) return Json(200, new { enabled = false });
+                return Json(200, new { enabled = true, webClientId = gc.WebClientId, apiKey = gc.ApiKey, appId = gc.ProjectNumber, scope = GoogleAuth.DriveFileScope });
+            }
             JsonElement body;
             try { using (var d = JsonDocument.Parse(r.Body)) body = d.RootElement.Clone(); } catch { return Err(400, "bad json"); }
             if (body.ValueKind != JsonValueKind.Object) return Err(400, "object required");
@@ -1167,6 +1203,16 @@ namespace Watchdog
                 if (!same || ms >= 0) Log("companion: classifier " + st + (ms >= 0 ? " (init " + ms + " ms)" : "") + (det.Length > 0 ? ": " + det : ""));
                 if (OnStatus != null) OnStatus(st, det, ms);
                 return Json(200, new { ok = true });
+            }
+            if (r.Path == "/api/drive-picked")
+            {
+                if (DriveConfig() == null || OnDrivePicked == null) return Err(404, "google drive is off");
+                var list = new List<PickedFile>();
+                if (body.TryGetProperty("files", out var fa) && fa.ValueKind == JsonValueKind.Array)
+                    foreach (var f in fa.EnumerateArray().Take(DriveIndex.MaxPicked))
+                        if (f.ValueKind == JsonValueKind.Object) list.Add(new PickedFile { Id = Str(f, "id", 200), Name = Str(f, "name", 200), MimeType = Str(f, "mimeType", 100) });
+                int added = OnDrivePicked(list);
+                return Json(200, new { ok = true, added });
             }
             if (r.Path == "/api/web-result")
             {
