@@ -412,3 +412,78 @@ Smaller next steps the data points to (not implemented):
 3. Run Whisper at below-normal priority, so the UI thread (hotkeys, popup) and Nano stay responsive under load.
 
 Each would need the same A/B before adoption.
+
+## 12. File-action cooldown A/B (branch `experiment/cooldown-policy`, 2026-11-24)
+
+**Variants.** Both run with fixed 15 s chunks (the V0.2 baseline path) and switch with `trial.ps1 -Cooldown`.
+- **A (default, unchanged):** 8 s cooldown between any two file lookups.
+- **B (`same-query`):** no cross-query cooldown for file lookups. Kept from A:
+  - exact repeats are suppressed (`duplicate_query`)
+  - the same transcript event is processed once
+  - request cue, transcript grounding, `not_a_document`, file-search scope and malformed-output rejection are unchanged
+  - web search keeps its cooldown, session limit and cloud-disabled refusal
+
+  Added in B:
+  - **near-duplicate suppression:** a request that shares most of its words with a recent one is suppressed. Words containing digits (Q2 vs Q3, 2026 vs 2027) mark a different document, so those are never merged.
+  - **same-file suppression:** the same file is not offered twice within 3 minutes.
+
+**Unit tests:** 121/121. 15 new, covering:
+- two distinct requests 3 s apart (A blocks the second, B allows both)
+- the same ASR segment twice, and the same event twice
+- three reworded repeats ("budget report for Q3", "Q3 budget", "... please"), all suppressed
+- Q2 after Q3, allowed
+- an ambiguous mention and a false-positive statement, both refused
+- grounding, `not_a_document`, cloud-disabled, web cooldown and malformed output, all unchanged
+
+**Live A/B.**
+- Fixtures: `rapid-requests` (four distinct requests 3 to 4 s apart, a reworded repeat, an ambiguous mention and a false-positive statement), plus conversation, mid-sentence pauses, noisy and short utterances.
+- Same TTS audio throughout. A and B alternate, 2 rounds each, under two conditions:
+  - **quiet:** you closed the other apps; baseline 3.9 to 11.3% CPU, 6.5 to 6.7 GB free
+  - **load:** simulated video call with screen share (`meeting-load.mjs`); baseline 7.7 to 19.5% CPU, 5.3 to 5.7 GB free
+- Every miss is traced from transcript line to event, Nano decision, policy decision, file search and card.
+
+| | Quiet A | Quiet B | Load A | Load B |
+|---|---|---|---|---|
+| Distinct requests served (all fixtures) | 17/26 | **19/26** | 18/26 | **20/26** |
+| Rapid-requests fixture only | 3/8 | **5/8** | 4/8 | **5/8** |
+| Reworded repeat correctly suppressed | 6/6 | 6/6 | 6/6 | 6/6 |
+| False cards on screen | 0 | 0 | 0 | 0 |
+| Card latency median / P95 | 13.1 / 22.9 s | 13.1 / 18.9 s | 14.4 / 21.8 s | 15.1 / 19.2 s (max 31.2) |
+| Avg system CPU during meetings | 16.6% | 21.2% (baseline differed) | 25.0% | 24.8% |
+
+**Why requests were missed, by cause:**
+
+| Cause | Quiet A | Quiet B | Load A | Load B |
+|---|---|---|---|---|
+| ASR: request split across a fixed chunk boundary | 3 | 2 | 3 | 2 |
+| Classification: preflight said NO_ACTION | 1 | 2 | 1 | 1 |
+| Policy: `query_not_in_transcript` | 4 | 3 | 3 | 3 |
+| Policy: `cooldown` | 0 | n/a | 1 | n/a |
+| Retrieval: wrong file offered | 1 | 0 | 0 | 0 |
+
+Attribution caveat: the trace maps transcript lines to classification events by order. When Whisper merges two sentences into one segment, or splits one, the mapping can shift by one line in a few runs. Chunk-boundary splits are measured from the transcript alone and are reliable.
+
+**Latent false positive B exposes.** "I think it's in the shared decks folder. Can we find the latest IEA …" (two sentences Whisper merged into one segment) was classified as a file request and allowed in 3 of 4 B runs. The cue came from "find" and the document word from "folder". The search found no matching file, so **no card appeared**. In A, the 8 s cooldown usually hid it because a real request had just been served; once (quiet round 1) it put a presentation card on screen. With a richer folder index this could surface a wrong card in B. It is a classification and policy issue, not a cooldown one.
+
+**Recommendation.** B improves distinct-request recall without adding on-screen false cards or resource use:
+- +2 of 26 requests in both conditions
+- 0 false cards on screen
+- repeats still suppressed 6/6
+- CPU the same under load
+
+The sample is small (2 rounds each), so I'd call it a **modest, consistent improvement**, not a large one. I recommend promoting B into V0.2, still behind `trial.ps1 -Cooldown` with B as the new default and A one switch away, after one longer run (4 or more rounds) to confirm. The bigger remaining causes are not the cooldown: `query_not_in_transcript` (3 to 4 per run) and fixed-chunk boundary splits (2 to 3 per run).
+
+### 12.1 Remaining load failures (Phase 3, fixed 15 s chunks)
+
+| Component | Quiet | Video-call load |
+|---|---|---|
+| Requests lost to a fixed-chunk boundary split | 5 of 52 (both variants) | 5 of 52 |
+| Whisper time per chunk, median / P95 / max | 1.3 to 1.5 s / 2.6 to 4.6 s / 5.9 s | 2.3 to 2.5 s / 9.0 to 10.9 s / 13.0 s |
+| Whisper queue wait before transcription | always 0 s | median 0, P95 0.03 to 0.47 s, max 5.9 s |
+| Chunks stretched beyond 16 s by a late timer | 0 of 107 | 0 of 107 |
+| Helper UI-thread stalls of 6 s or more | 0 | 1 (4.8 s, during load A) |
+| Gemini Nano per call, median / P95 / max | 3.15 / 7.2 to 7.8 / 8.2 s | 3.6 to 3.7 / 9.2 to 9.5 / 10.6 s |
+
+- With this load and fixed chunks, Whisper keeps up and the queue stays near empty. Last night's 55 s backlogs came from pause-aware chunking under a heavier machine state.
+- Under load, the latency tail comes mainly from slower Whisper runs (P95 about 10 s) and slower Nano calls (P95 about 9.4 s).
+- The largest recall loss that is unrelated to policy is a request cut by a 15 s boundary.
