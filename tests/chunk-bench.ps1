@@ -59,7 +59,7 @@ function Get-Baseline {
 $fx = @{}; foreach ($f in $Fixtures) { $fx[$f] = Get-Fixture $f }
 $results = @()
 $cfgOrder = @(); for ($r = 0; $r -lt $Rounds; $r++) { $rot = $r % $Configs.Count; $cfgOrder += ,(@($Configs[$rot..($Configs.Count - 1)]) + @(if ($rot) { $Configs[0..($rot - 1)] })) }
-$loadJob = $null
+$loadJob = $null; $runMark = Get-LogMark
 try {
     if ($MeetingLoad) {
         Remove-Item (Join-Path $env:TEMP 'meeting-load.stop') -ErrorAction SilentlyContinue
@@ -196,9 +196,11 @@ try {
     }
 }
 finally {
+    # Test transcripts only (synthetic speech), including the short pairing meetings.
+    try { Remove-TestTranscripts (Read-LogSince $runMark) } catch { Write-Warning $_ }
     if ($loadJob) { '' | Set-Content (Join-Path $env:TEMP 'meeting-load.stop'); Wait-Job $loadJob -Timeout 60 | Out-Null; Receive-Job $loadJob | Select-Object -Last 3 | Out-Host; Remove-Job $loadJob -Force }
     try { Reset-Meeting } catch { Write-Warning $_ }
-    pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode fixed -OpenTranscript on -Restart | Select-Object -Last 1 | Out-Host
+    pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode fixed -Cooldown global -OpenTranscript on -Restart | Select-Object -Last 1 | Out-Host
     Write-Host 'helper restored to fixed 15 s chunking (the V0.2 baseline)'
 }
 $results | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $out 'all.json')
