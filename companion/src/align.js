@@ -73,6 +73,7 @@ export const CFG = {
   CONFIRM_RADIUS: 6,     // a far jump must be seen twice within this many words
   SPOKEN_TAIL: 12,       // words of recent speech used for matching
   MIN_KNOWN: 0.6,        // share of spoken words that must exist in the script to count as on-script
+  SHORT_MOVE: 4,         // a move further ahead than this needs at least two spoken words as evidence
 };
 
 export class ScriptTracker {
@@ -94,9 +95,13 @@ export class ScriptTracker {
     this.pos = 0;              // index of the next word to say
     this.heard = [];           // recent spoken tokens
     this.pendingFar = null;    // unconfirmed far jump
+    this.seg = [];             // tokens of the recognition result in progress (interim), not yet in heard
   }
 
-  setPosition(i) { this.pos = Math.max(0, Math.min(this.words.length, i)); this.heard = []; this.pendingFar = null; return this.pos; }
+  setPosition(i) { this.pos = Math.max(0, Math.min(this.words.length, i)); this.heard = []; this.seg = []; this.pendingFar = null; return this.pos; }
+
+  // The recognizer restarted (or the result in progress was abandoned): forget the unfinished interim.
+  endSegment() { this.seg = []; }
   paraOf(i) { return this.words[Math.min(i, this.words.length - 1)]?.para ?? 0; }
 
   // Collapse stutters and drop words the script never uses (ASR phantoms). If most of what was said is not
@@ -126,32 +131,51 @@ export class ScriptTracker {
     return best;
   }
 
-  // Feed recognised speech (a final or interim result). Returns { pos, moved, why }.
-  // Nothing moves without speech, so silence holds the position.
-  feed(spokenText) {
-    const { toks: fresh, offScript } = this.clean(spokenText);
-    if (offScript) { this.heard = []; return { pos: this.pos, moved: false, why: 'off-script' }; }
-    if (fresh.length === 0) return { pos: this.pos, moved: false, why: 'empty' };
-    this.heard = [...this.heard, ...fresh].slice(-CFG.SPOKEN_TAIL);
-    const tries = [fresh.slice(-CFG.SPOKEN_TAIL), this.heard];
+  // One complete utterance (simulated speaker, tests). Same as a final recognition result.
+  feed(spokenText) { return this.hear(spokenText, true); }
+
+  // A recognition result. Chrome's interim results are cumulative: each one repeats the whole utterance so far,
+  // and the final repeats it once more. Each spoken word must enter the recent-speech buffer once, so an interim
+  // replaces the previous interim of the same utterance instead of being appended again (appending made the buffer
+  // a stack of copies of the same words). Returns { pos, moved, why }. Nothing moves without new speech.
+  hear(spokenText, isFinal = false) {
+    const { toks, offScript } = this.clean(spokenText);
+    if (offScript) { this.heard = []; this.seg = []; return { pos: this.pos, moved: false, why: 'off-script' }; }
+    let k = 0;
+    while (k < toks.length && k < this.seg.length && toks[k] === this.seg[k]) k++;
+    const isNew = toks.length > k;           // words beyond what this utterance already contributed
+    const view = [...this.heard, ...toks].slice(-CFG.SPOKEN_TAIL);
+    if (isFinal) { this.heard = view; this.seg = []; } else this.seg = toks;
+    if (toks.length === 0) return { pos: this.pos, moved: false, why: 'empty' };
+    if (!isNew) return { pos: this.pos, moved: false, why: 'no-new-words' };
+    return this.step(toks.slice(-CFG.SPOKEN_TAIL), view);
+  }
+
+  step(utt, view) {
     let local = null;
-    for (const sp of tries) {
+    for (const sp of [utt, view]) {
       const m = this.best(sp, Math.max(0, this.pos - CFG.LOOKBACK), this.pos + CFG.WINDOW, true);
       if (m && (!local || m.adj > local.adj)) local = m;
     }
     if (local && local.adj >= CFG.ACCEPT && local.end >= this.pos) {
+      // One recognised word is weak evidence: it may move the highlight a little, not jump it ahead.
+      if (local.end - this.pos > CFG.SHORT_MOVE && utt.length < 2) return { pos: this.pos, moved: false, why: 'needs-more-words', score: +local.adj.toFixed(2) };
       this.pendingFar = null;
       const moved = local.end !== this.pos;
       this.pos = local.end;
       return { pos: this.pos, moved, why: 'local', score: +local.adj.toFixed(2) };
     }
     // Reacquire after a skipped paragraph (or a jump back): only with enough speech, and confirmed twice.
-    if (fresh.length >= CFG.GLOBAL_MIN_TOKENS || this.heard.length >= CFG.GLOBAL_MIN_TOKENS + 2) {
-      const sp = fresh.length >= CFG.GLOBAL_MIN_TOKENS ? fresh.slice(-CFG.SPOKEN_TAIL) : this.heard;
+    if (utt.length >= CFG.GLOBAL_MIN_TOKENS || view.length >= CFG.GLOBAL_MIN_TOKENS + 2) {
+      const sp = utt.length >= CFG.GLOBAL_MIN_TOKENS ? utt : view;
       const g = this.best(sp, 0, this.words.length - 1, false);
-      if (g && g.raw >= CFG.GLOBAL_ACCEPT && Math.abs(g.end - this.pos) > CFG.WINDOW / 2) {
+      // Far = outside what the local search can reach. Going back further than LOOKBACK (the speaker repeats an
+      // earlier passage) used to fall between the two searches and was never reacquired.
+      const far = g && (g.end - this.pos > CFG.WINDOW / 2 || g.end < this.pos - CFG.LOOKBACK);
+      if (g && g.raw >= CFG.GLOBAL_ACCEPT && far) {
         if (this.pendingFar && Math.abs(this.pendingFar - g.end) <= CFG.CONFIRM_RADIUS + sp.length) {
-          this.pos = g.end; this.pendingFar = null; this.heard = sp;
+          this.pos = g.end; this.pendingFar = null;
+          this.heard = this.seg.length ? [] : sp;   // an interim in progress already holds these words
           return { pos: this.pos, moved: true, why: 'reacquired', score: +g.raw.toFixed(2) };
         }
         this.pendingFar = g.end;

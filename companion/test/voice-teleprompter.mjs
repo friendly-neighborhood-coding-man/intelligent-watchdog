@@ -4,6 +4,7 @@
 //   node test/voice-teleprompter.mjs <port> <profileDir> <out.json> [maxSeconds]
 import { chromium } from 'playwright-core';
 import { writeFileSync } from 'node:fs';
+import { paragraphVerdicts, bigJumps } from './tp-metrics.mjs';
 const [port, profile, outPath, maxSec = '240'] = process.argv.slice(2);
 const origin = `http://localhost:${port}`;
 const ctx = await chromium.launchPersistentContext(profile, {
@@ -21,7 +22,7 @@ await page.evaluate(async () => {
   let last = window.__tp.tracker.pos, lastHeard = '';
   setInterval(() => {
     const p = window.__tp.tracker.pos;
-    if (p !== last) { window.__posLog.push({ t: Date.now(), pos: p, para: window.__tp.tracker.paraOf(p) }); last = p; }
+    if (p !== last) { window.__posLog.push({ t: Date.now(), pos: p, para: window.__tp.tracker.paraOf(p), why: window.__tp.lastWhy }); last = p; }
     const h = document.getElementById('heard').textContent;
     if (h !== lastHeard) { window.__heard.push({ t: Date.now(), h }); lastHeard = h; }
   }, 20);
@@ -43,23 +44,22 @@ while (Date.now() - t0 < Number(maxSec) * 1000) {
   const done = await page.evaluate(() => window.__tp.tracker.pos >= window.__tp.tracker.words.length - 1);
   if (done) { await page.waitForTimeout(3000); break; }
 }
-const data = await page.evaluate(() => ({ posLog: window.__posLog, heard: window.__heard, voice: window.__voice, paragraphs: window.__tp.tracker.paragraphs, words: window.__tp.tracker.words.map((w) => w.text), final: window.__tp.tracker.pos }));
+const data = await page.evaluate(() => ({ posLog: window.__posLog, heard: window.__heard, voice: window.__voice, paragraphs: window.__tp.tracker.paragraphs, words: window.__tp.tracker.words.map((w) => w.text), final: window.__tp.tracker.pos, nav: window.__tp.nav }));
 await ctx.close();
-// Per paragraph: how it was followed. "followed" = share of its words the highlight actually stood on; a paragraph
-// is "skipped" when the highlight jumped over it (it never stood inside). Crossing a paragraph is not following it.
+// Per paragraph, three separate verdicts (see tp-metrics.mjs): crossed, followed (share of its words the highlight
+// stood on), reacquired (arrived by a jump). "Correctly reacquired" needs the paragraphs actually read:
+// set SPOKEN=0,1,3,4,5 when the reader followed the instructions (paragraph 3 skipped). Manual moves are excluded.
+const spoken = process.env.SPOKEN ? process.env.SPOKEN.split(',').map(Number) : null;
+const tracked = data.posLog.filter((m) => m.why !== 'manual');
+const verdicts = paragraphVerdicts(data.paragraphs, tracked, spoken);
 const res = data.paragraphs.map((p, i) => {
-  const inside = new Set(data.posLog.filter((m) => m.pos > p.start && m.pos <= p.end).map((m) => m.pos));
-  const n = p.end - p.start + 1;
   const reach = data.posLog.find((m) => m.pos >= p.end + 1);
   const firstMove = data.posLog.find((m) => m.pos > p.start && m.pos <= p.end + 1);
   const burst = reach ? [...data.voice].filter((v) => v.off && v.off <= reach.t).at(-1) : null;
   const burstOn = firstMove ? [...data.voice].filter((v) => v.on <= firstMove.t).at(-1) : null;
-  const followed = +(inside.size / Math.max(1, n - 1)).toFixed(2);
-  return { para: i, words: n, positionsInside: inside.size, followed, verdict: !reach ? 'not reached' : inside.size === 0 ? 'skipped (jumped over)' : followed < 0.3 ? 'crossed, barely followed' : 'followed',
-    endLagMs: burst && reach ? reach.t - burst.off : null, startLagMs: burstOn && firstMove ? firstMove.t - burstOn.on : null };
+  return { ...verdicts[i], endLagMs: burst && reach ? reach.t - burst.off : null, startLagMs: burstOn && firstMove ? firstMove.t - burstOn.on : null };
 });
-// A jump of more than 8 words in one step: where from, where to, and the recognized text that caused it.
-const jumps = data.posLog.map((m, k) => ({ m, prev: k ? data.posLog[k - 1].pos : 0 })).filter((x) => x.m.pos - x.prev > 8)
-  .map((x) => ({ from: x.prev, to: x.m.pos, fromPara: data.paragraphs.findIndex((p) => x.prev >= p.start && x.prev <= p.end + 1), toPara: x.m.para }));const out = { kind: 'LIVE HUMAN VOICE, real microphone', paragraphs: res, jumps, final: data.final, total: data.words.length, voiceBursts: data.voice.length, raw: data };
+const jumps = bigJumps(data.posLog);
+const out = { kind: 'LIVE HUMAN VOICE, real microphone', paragraphs: res, jumps, manualNavigation: data.nav, final: data.final, total: data.words.length, voiceBursts: data.voice.length, raw: data };
 writeFileSync(outPath, JSON.stringify(out, null, 2));
 console.log(JSON.stringify({ ...out, raw: undefined }, null, 1));

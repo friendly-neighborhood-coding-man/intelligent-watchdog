@@ -19,6 +19,8 @@ Thank you, and let's open the floor for questions.`;
 let tracker = null, spans = [], rec = null, listening = false, simTimer = null;
 let target = 0, current = 0, raf = null;
 const times = [];
+let lastWhy = null;          // why the highlight last moved: local, reacquired or manual (for test harnesses)
+const nav = [];              // manual navigation (click, arrow keys), so evaluations never mistake it for tracking
 
 function render() {
   const box = $('script');
@@ -69,15 +71,16 @@ function update(smooth = true) {
   $('posinfo').textContent = `word ${pos} of ${tracker.words.length}, paragraph ${tracker.paraOf(pos) + 1} of ${tracker.paragraphs.length}`;
 }
 
-function feed(text, label) {
+// isFinal undefined: one complete utterance (simulated speaker). true/false: a recognition result, final or interim.
+function feed(text, label, isFinal) {
   if (!tracker || !text.trim()) return null;
   const t0 = performance.now();
-  const r = tracker.feed(text);
+  const r = isFinal === undefined ? tracker.feed(text) : tracker.hear(text, isFinal);
   const ms = performance.now() - t0;
   times.push(ms); if (times.length > 100) times.shift();
   $('matchms').textContent = `${ms.toFixed(1)} ms (median ${[...times].sort((a, b) => a - b)[Math.floor(times.length / 2)].toFixed(1)} ms)`;
   $('heard').textContent = `${label}: "${text.slice(-120)}" -> ${r.why}`;
-  if (r.moved) update(true);
+  if (r.moved) { lastWhy = r.why; update(true); }
   return r;
 }
 
@@ -106,11 +109,14 @@ function startListening() {
   rec.continuous = true;
   rec.interimResults = true;
   let lastFinalIdx = -1;
+  // Chrome ends the session after silence and onend starts a new one, whose results are numbered from 0 again.
+  // Without this reset every final result after the first restart was ignored (index <= lastFinalIdx).
+  rec.onstart = () => { lastFinalIdx = -1; if (tracker) tracker.endSegment(); };
   rec.onresult = (e) => {
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const res = e.results[i];
-      if (res.isFinal) { if (i > lastFinalIdx) { lastFinalIdx = i; feed(res[0].transcript, 'heard'); } }
-      else feed(res[0].transcript, 'hearing');
+      if (res.isFinal) { if (i > lastFinalIdx) { lastFinalIdx = i; feed(res[0].transcript, 'heard', true); } }
+      else feed(res[0].transcript, 'hearing', false);
     }
   };
   rec.onerror = (e) => { $('heard').textContent = 'speech error: ' + e.error; };
@@ -163,13 +169,13 @@ window.addEventListener('DOMContentLoaded', () => {
     try { await SR.install({ langs: ['en-US'], processLocally: true }); } catch (e) { $('heard').textContent = 'install failed: ' + e.message; }
     $('install').disabled = false; refreshEngine();
   };
-  $('script').addEventListener('click', (e) => { const i = e.target.dataset && e.target.dataset.i; if (i !== undefined) { tracker.setPosition(+i); update(true); } });
+  $('script').addEventListener('click', (e) => { const i = e.target.dataset && e.target.dataset.i; if (i !== undefined) { tracker.setPosition(+i); lastWhy = 'manual'; nav.push({ t: Date.now(), how: 'click', pos: tracker.pos }); update(true); } });
   document.addEventListener('keydown', (e) => {
     if (!tracker || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.target.tagName === 'TEXTAREA') return;
     e.preventDefault();
     const p = tracker.paraOf(tracker.pos) + (e.key === 'ArrowDown' ? 1 : -1);
-    if (p >= 0 && p < tracker.paragraphs.length) { tracker.setPosition(tracker.paragraphs[p].start); update(true); }
+    if (p >= 0 && p < tracker.paragraphs.length) { tracker.setPosition(tracker.paragraphs[p].start); lastWhy = 'manual'; nav.push({ t: Date.now(), how: e.key, pos: tracker.pos }); update(true); }
   });
   refreshEngine();
-  window.__tp = { feed, update, get tracker() { return tracker; } };
+  window.__tp = { feed, update, nav, get tracker() { return tracker; }, get lastWhy() { return lastWhy; } };
 });

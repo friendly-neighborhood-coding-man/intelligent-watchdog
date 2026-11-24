@@ -417,3 +417,72 @@ The helper was restored to defaults afterwards (implicit off, local transcriber)
 - I did not visually inspect the new "mentioned" and ambiguous cards on screen. Taking a desktop screenshot needs a permission prompt, and the operator was away.
 - Behaviour on real Whisper output from human speech is untested. Whisper may write "Q3 budget report dot CSV" or drop the extension; the spoken-extension rule covers the first case.
 - The feature stays off by default until the operator has tried it.
+
+## 13. Teleprompter functional review (Phase 1 completion sprint, WP3)
+
+I worked from saved evidence and deterministic tests only. **There was no new live human-voice run, so nothing here is verified with a live human voice.**
+
+### What the saved human-voice run actually shows
+
+I rebuilt the run's recognition events from `tests/.work/voice/teleprompter.json`. The page logs only the last 120 characters of each result; `rebuildResults` stitches the overlapping tails back together. I then replayed the events through the tracker.
+
+- **The 28-word jump at 9.4 s (section 9.4) was not caused by speech recognition.** The page's recognition text did not change at that moment. The previous result was the final "What to review" at 2.6 s, and the next was "Revenue" at 12.4 s. The tracker cannot move without a recognition result, so this was a position change from outside the tracker. A click on the script or a keypress is most likely: a click that only meant to focus the window also moves the position.
+- I cannot confirm what happened, because the old harness did not record manual navigation. The page and the live harness now log clicks and arrow keys, tag every move with its cause (`local`, `reacquired` or `manual`), and leave manual moves out of the verdicts.
+- **After that, recognition, not alignment, limited following.**
+  - Paragraph 1 was recognised as "What to review", so no tracker can follow it.
+  - The words "policy, which takes effect in January. Thank you, and" were never returned by Chrome's recognizer. The highlight then lands correctly at "let's", which is a jump over words with no recognition, not a misalignment.
+- **Replay of the same events from the top of the script (no manual move):**
+
+| Paragraph | Old tracker | Fixed tracker |
+|---|---|---|
+| 1 | crossed without following | the same (misrecognised) |
+| 2 | followed 0.76 | followed 0.71 |
+| 3 | followed 0.94 | followed 0.94 |
+| 4 | followed 0.69 | followed 0.63 |
+| 5 | followed 0.42 | followed 0.42 |
+| 6 | followed 0.38 | crossed, barely followed 0.25 |
+
+- **Jumps over 8 words:**
+  - Old tracker: 0→12 and 71→81, each on a single word.
+  - Fixed tracker: 0→14 and 71→83, each one recognition result later, on at least two words.
+- On this run the fixes change little; they matter in the cases below.
+
+### Defects found and fixed (`companion/src/align.js`, `companion/src/teleprompter.js`)
+
+1. **Recent-speech buffer filled with copies.** Chrome's interim results are cumulative, and the page passed each one to `feed()`, which appended it again. After one sentence, the 12-word buffer held repeated copies of the same words (10 distinct words out of 12).
+   - Fix: a new `hear(text, isFinal)` replaces the interim of the same utterance instead of appending it, and commits it on the final result. A result with no new words never moves the highlight.
+   - `feed()` keeps its meaning (one complete utterance) for the simulated speaker.
+2. **One recognised word could jump the highlight ahead.** At "Finally…", the first interim "we" of a repeated earlier sentence moved the highlight 15 words forward, to the wrong place.
+   - Fix: a move of more than 4 words ahead needs at least two spoken words (`SHORT_MOVE`). Small moves on one word are unchanged.
+3. **Going back more than 8 words was never reacquired.** The local search looks back 8 words. The global search only accepted targets more than 15 words away. A passage repeated 9 to 15 words back fell between the two.
+   - Before fix 2, this was hidden by the wrong forward jump.
+   - Fix: "far" now means outside the local search, in either direction. It still needs the two-step confirmation.
+4. **Final results ignored after the recognizer restarts.** This was found by reading the code, not observed in the saved run, which never restarted.
+   - Chrome ends a session after silence, and the page starts a new one. Result indexes restart at 0, but `lastFinalIdx` kept the old value, so every later final was dropped.
+   - Fix: reset it, and drop the unfinished interim, in `onstart`.
+
+**Preserved:** click-to-position, Up/Down paragraph navigation, holding during silence, off-script rejection, and the confirm-twice rule for far jumps. These are all checked by the existing tests and the real-Chrome e2e.
+
+### Evaluation now keeps three things apart (`companion/test/tp-metrics.mjs`, used by tests and `voice-teleprompter.mjs`)
+
+- **crossed:** the highlight got past the paragraph's last word.
+- **followed:** the share of the paragraph's word positions the highlight actually stood on.
+- **reacquired:** the highlight arrived by a jump of more than 8 words. **Correctly reacquired** is only set when the paragraphs actually read are given. For the live harness, set `SPOKEN=0,1,3,4,5` when the reader skipped paragraph 3 as instructed.
+
+### Tests
+
+- `companion npm test`: 22 passed, 0 failed. 7 are new:
+  - interims enter the buffer once, and a re-sent result does not move
+  - one word cannot jump ahead
+  - a repeated passage further back is reacquired
+  - a recognizer restart is handled
+  - a late start with ASR errors is followed word by word, with no jump over 15 words
+  - the crossed, followed and correctly-reacquired verdicts are kept apart
+  - truncated logs are rebuilt
+- `tests\browser.e2e.ps1` (real Chrome, simulated speaker): 2 of 2 passed. The page checks inside it, including click and arrow navigation and tracking after a manual jump, all passed.
+
+### Known limits, not fixed here (would need tuning or redesign)
+
+- When the reader skips a paragraph, the first 2 to 3 words of the next one can creep up to 4 words into the skipped paragraph before the reacquire. The test accepts "crossed, barely followed" there, never "followed".
+- Words the recognizer never returns cannot be followed. The highlight then catches up in one move. Recognition delay on this laptop (3 to 10 s) is a speed issue and is out of scope while optimisation is frozen.
+- **Still open: a human-voice run with paragraph 3 actually skipped.** Run `pwsh -NoProfile -File tests\live-voice.ps1` with `SPOKEN=0,1,3,4,5`. Until then, skip and reacquire is verified only with the simulated speaker, the acoustic TTS run and the replays.
