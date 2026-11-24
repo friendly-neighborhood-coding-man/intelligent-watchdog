@@ -811,7 +811,7 @@ public class MeetingAssist
     {
         tw = new Watchdog.TranscriptWriter(string.IsNullOrEmpty(host.TrialTranscriptDir) ? host.MeetingNotesDir : host.TrialTranscriptDir, started, host.Transcriber == "local" ? "local whisper.cpp, " + Path.GetFileName(host.WhisperModel) : host.Transcriber == "groq" ? "Groq " + host.GroqModel + ", cloud" : "synthetic fixture");
         host.Log("Meeting Supporter (trial) started, transcript: " + tw.TxtPath);
-        host.Log("  file-action cooldown: " + (host.Policy.CooldownScope == "same-query" ? "same-query only (near-duplicates and repeated files suppressed)" : "global " + host.Policy.Cooldown.TotalSeconds + " s"));
+        host.Log("  file-action cooldown: " + (host.Policy.CooldownScope == "same-query" ? "same-query only (near-duplicates and repeated files suppressed)" : "global " + host.Policy.Cooldown.TotalSeconds + " s") + ", same-clause rule " + (host.Policy.SameClauseRule ? "on" : "off"));
         worker = new Thread(() => { foreach (var a in work.GetConsumingEnumerable()) { try { a(); } catch (Exception ex) { host.Log("  meeting worker: " + ex.Message); } } }) { IsBackground = true, Name = "meeting worker" };
         worker.Start();
         tpanel = new Watchdog.TrialPanel(host.Transcriber == "groq" ? "Groq (cloud)" : host.Transcriber);
@@ -1451,6 +1451,8 @@ if ($Trial) {
     if ($Trial.chunkMode) { $h.ChunkMode = [string]$Trial.chunkMode }
     # Experiment (cooldown A/B). Default "global" keeps the V0.2 8 s cooldown between any two file lookups.
     if ($Trial.cooldownMode) { $h.Policy.CooldownScope = [string]$Trial.cooldownMode }
+    # Experiment (clause rule for file requests). Default off.
+    if ($null -ne $Trial.sameClauseRule) { $h.Policy.SameClauseRule = [bool]$Trial.sameClauseRule }
     if ($Trial.pauseMs) { $h.PauseMs = [double]$Trial.pauseMs }
     if ($Trial.minChunkSec) { $h.MinChunkSec = [double]$Trial.minChunkSec }
     if ($Trial.minSpeechMs) { $h.MinSpeechMs = [double]$Trial.minSpeechMs }

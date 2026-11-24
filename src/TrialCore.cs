@@ -592,6 +592,19 @@ namespace Watchdog
         // "same-query" (B): no cross-query cooldown for file lookups; repeats and near-duplicates of a recent query
         // are suppressed instead (exact token set as before, plus token-set overlap). Web search keeps its cooldown.
         public string CooldownScope = "global";
+        public bool SameClauseRule = false;   // experiment, see Evaluate
+
+        static readonly Regex ClauseSplit = new Regex(@"[.?!;]+|,", RegexOptions.Compiled);
+        static bool AnyClauseIsFileRequest(string text, List<string> queryTokens)
+        {
+            foreach (var clause in ClauseSplit.Split(text))
+            {
+                if (!FileCue.IsMatch(clause) || !FileThing.IsMatch(clause)) continue;
+                var ct = new HashSet<string>(TextNorm.Content(clause));
+                if (queryTokens.Count(x => ct.Contains(x)) * 2 >= queryTokens.Count) return true;
+            }
+            return false;
+        }
         public double NearDuplicateJaccard = 0.5;
         readonly List<Tuple<HashSet<string>, DateTime>> recentFileQueries = new List<Tuple<HashSet<string>, DateTime>>();
         public TimeSpan DedupWindow = TimeSpan.FromMinutes(3);
@@ -650,6 +663,10 @@ namespace Watchdog
                 {
                     if (d.Action == Actions.File && !FileCue.IsMatch(sourceText ?? "")) { d.Reason = "no_request_cue"; return d; }
                     if (d.Action == Actions.File && !FileThing.IsMatch(sourceText ?? "")) { d.Reason = "not_a_document"; return d; }
+                    // Experiment (clause rule, off by default): the request cue, the document word and the query must
+                    // all sit in ONE clause. Stops merged segments like "it's in the shared decks folder. Can we find
+                    // the latest IEA forecast?" where the cue and the document word come from different sentences.
+                    if (d.Action == Actions.File && SameClauseRule && !AnyClauseIsFileRequest(sourceText ?? "", qt)) { d.Reason = "cue_and_document_in_different_clauses"; return d; }
                     if (d.Action == Actions.Web && !WebCue.IsMatch(sourceText ?? "")) { d.Reason = "no_request_cue"; return d; }
                 }
 

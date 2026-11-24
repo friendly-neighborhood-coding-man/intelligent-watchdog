@@ -72,12 +72,13 @@ try {
             Write-Host "`n=== round $($r + 1) / $Rounds, config $cfg ===" -ForegroundColor Yellow
             # Config names: <chunking>[+<cooldown>]: fixed15 or pause<min s>[@<pause ms>], cooldown global (default) or
             # same-query. Examples: fixed15, pause3@1000, fixed15+same-query.
-            $cool = if ($cfg -match '\+(global|same-query)$') { $Matches[1] } else { 'global' }
+            $cool = if ($cfg -match '\+(global|same-query)(\+|$)') { $Matches[1] } else { 'global' }
+            $clause = if ($cfg -match '\+clause(\+|$)') { 'on' } else { 'off' }   # e.g. fixed15+global+clause
             $chunkCfg = $cfg -replace '\+.*$', ''
             $mode = if ($chunkCfg -like 'pause*') { 'pause' } else { 'fixed' }
             $min = if ($mode -eq 'pause') { ($chunkCfg -replace 'pause', '') -replace '@.*$', '' } else { '3' }
             $pms = if ($chunkCfg -match '@(\d+)$') { $Matches[1] } else { '700' }
-            pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode $mode -MinChunkSec $min -PauseMs $pms -Cooldown $cool -OpenTranscript off -Restart | Select-Object -Last 1 | Out-Host
+            pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode $mode -MinChunkSec $min -PauseMs $pms -Cooldown $cool -SameClause $clause -OpenTranscript off -Restart | Select-Object -Last 1 | Out-Host
             $null = Assert-HelperReady 'local'; Reset-Meeting
             $base = Get-Baseline
             # Companion: pairing via a short setup meeting, then on-device readiness or abort.
@@ -216,7 +217,7 @@ finally {
     try { Remove-TestTranscripts (Read-LogSince $runMark) } catch { Write-Warning $_ }
     if ($loadJob) { '' | Set-Content (Join-Path $env:TEMP 'meeting-load.stop'); Wait-Job $loadJob -Timeout 60 | Out-Null; Receive-Job $loadJob | Select-Object -Last 3 | Out-Host; Remove-Job $loadJob -Force }
     try { Reset-Meeting } catch { Write-Warning $_ }
-    pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode fixed -Cooldown global -OpenTranscript on -Restart | Select-Object -Last 1 | Out-Host
+    pwsh -NoProfile -File (Join-Path $root 'trial.ps1') -ChunkMode fixed -Cooldown global -SameClause off -OpenTranscript on -Restart | Select-Object -Last 1 | Out-Host
     Write-Host 'helper restored to fixed 15 s chunking (the V0.2 baseline)'
 }
 $results | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $out 'all.json')
