@@ -487,3 +487,84 @@ The sample is small (2 rounds each), so I'd call it a **modest, consistent impro
 - With this load and fixed chunks, Whisper keeps up and the queue stays near empty. Last night's 55 s backlogs came from pause-aware chunking under a heavier machine state.
 - Under load, the latency tail comes mainly from slower Whisper runs (P95 about 10 s) and slower Nano calls (P95 about 9.4 s).
 - The largest recall loss that is unrelated to policy is a request cut by a 15 s boundary.
+
+## 13. Longer cooldown A/B with synthetic decoys (2026-11-24)
+
+**Setup.**
+- Fixed 15 s chunks, the 8 s cooldown (A) vs same-query only (B). Everything else unchanged.
+- Six fixtures: rapid-requests, conversation, a new false-positive fixture, mid-sentence pauses, noisy, short utterances.
+- Two synthetic decoy files, added to the demo folder only, that a wrongly accepted request could match: "Shared decks folder index.md" and "IEA electricity forecast notes.md".
+- Exact event-to-line tracing from the helper log (time offsets only, no text).
+- Quiet: 4 alternating rounds per configuration. Video-call load: 5 rounds for A and 4 for B. The load run stopped once when Gemini Nano failed to start under load (`kErrorUnknown` in warm-up) and was resumed from the next round.
+
+| | Quiet A | Quiet B | Load A | Load B |
+|---|---|---|---|---|
+| Distinct-request recall | 33/52 (63%) | 38/52 (73%) | 44/65 (68%) | 35/52 (67%) |
+| Rapid-request recall | 4/16 (25%) | 10/16 (62%) | 9/20 (45%) | 7/16 (44%) |
+| Repeats suppressed | 12/12 | 12/12 | 15/15 | 12/12 |
+| False-positive file actions allowed by the policy | 5 | 7 | 5 | 7 |
+| Visible false cards | 5 | 7 | 5 | 7 |
+| Card latency median / P95 | 12.7 / 17.9 s | 12.6 / 14.5 s | 14.0 / 19.1 s | 15.0 / 20.0 s |
+| Nano median / P95 | 3.12 / 3.34 s | 3.14 / 3.26 s | 3.62 / 8.49 s | 3.63 / 7.72 s |
+| Whisper per chunk median / P95 | 1.29 / 1.79 s | 1.35 / 1.77 s | 2.06 / 2.95 s | 2.25 / 4.51 s |
+| Whisper queue wait max | 0.01 s | 0 s | 0.16 s | 13.3 s (once) |
+| Avg system CPU | 17.0% | 17.1% | 25.7% | 27.0% |
+| Helper + FFmpeg peak RAM / companion Chrome | 622 MB / 3.25 GB | 622 MB / 3.25 GB | 651 MB / 3.26 GB | 654 MB / 3.24 GB |
+
+**Misses by stage:**
+- **Quiet A:** policy `query_not_in_transcript` 7, chunk-boundary split 4, `cooldown` 4, preflight NO_ACTION 3, Nano NO_ACTION 1.
+- **Quiet B:** `query_not_in_transcript` 6, preflight NO_ACTION 4, boundary split 4.
+- **Load A:** boundary split 7, `query_not_in_transcript` 7, `cooldown` 4, preflight NO_ACTION 3.
+- **Load B:** `query_not_in_transcript` 9, boundary split 4, preflight NO_ACTION 2, ASR missing 1, retrieval offered a decoy 1.
+
+**Verdict on B: not promoted.**
+- The recall gain does not persist under load: 67% vs 68%. There, the rapid requests that A loses to the cooldown are lost in B to `query_not_in_transcript` (Gemini Nano's query does not match what was said).
+- False-positive behaviour regresses: visible false cards go from 5 to 7 in both conditions, because A's cooldown had been hiding some of them.
+- Repeat suppression, latency and resources are fine.
+
+The 8 s global cooldown stays the default. B stays available as `trial.ps1 -Cooldown same-query`.
+
+**The false-positive defect is confirmed** and is independent of the cooldown:
+- The merged segment "I think it's in the shared decks folder. Can we find the latest IEA electricity forecast?" was accepted as a file request. The cue came from "find" in the second sentence and the document word from "folder" in the first. It showed the decoy "IEA electricity forecast notes.md" in every run of the false-positive fixture, in A and B.
+- "Where is the conference this year? The agenda said Lisbon." once showed the agenda file under load.
+
+## 14. Isolated fix: same-clause rule (2026-11-24, benchmarked separately)
+
+**Change** (`IntentPolicy.SameClauseRule`, `trial.ps1 -SameClause on`, **off by default**). A file request is allowed only if one clause contains all three:
+- the request cue
+- the document word
+- at least half of the query words
+
+Text is split into clauses at `. ? ! ;` and commas. Nothing else changes: cooldown stays global 8 s, and classification, Nano, chunking and retrieval are untouched. Unit tests: 132/132, including 11 new ones:
+- the defect reproduces with the rule off
+- with it on, the merged and comma-joined variants are refused, as is the "where is … the agenda said …" pair
+- six real requests from the fixtures are still allowed
+
+**A/B:** rule off vs on, 3 alternating rounds each, quiet and under video-call load, same six fixtures and decoys.
+
+| | Quiet, off | Quiet, on | Load, off | Load, on |
+|---|---|---|---|---|
+| Distinct-request recall | 25/39 (64%) | 26/39 (67%) | 26/39 (67%) | 26/39 (67%) |
+| Control request in the false-positive fixture | 3/3 | 3/3 | 3/3 | 2/3 (miss: the line never reached the transcript under load, ASR, not the rule) |
+| Repeats suppressed | 9/9 | 9/9 | 9/9 | 9/9 |
+| False-positive file actions allowed | 4 | 1 | 4 | **0** |
+| Visible false cards | 4 (3 IEA decoy, 1 Q3) | 1 (Q3*) | 4 (3 IEA decoy, 1 agenda) | **0** |
+| Requests refused by the new rule | n/a | 5, all the merged decks/IEA line | n/a | 4, all the merged decks/IEA line |
+| Card latency median / P95 | 12.6 / 14.2 s | 12.7 / 14.2 s | 14.1 / 19.0 s | 13.9 / 17.8 s |
+| Nano P95, avg system CPU | 3.19 s, 16.3% | 3.23 s, 15.5% | 8.82 s, 26.4% | 8.53 s, 26.8% |
+
+\* The remaining Q3 card is the reworded repeat "Can you pull up the budget report for Q3?", which Whisper merged with the two lines before it, so it isn't a decoy. It appears with the rule off as well.
+
+**Verdict:**
+- The same-clause rule removes the reproduced false positive: visible false cards 4 to 1 (quiet) and 4 to 0 (load).
+- It refused no legitimate request in 36 runs.
+- Recall, repeat suppression, latency and resources are unchanged.
+
+I recommend turning it on by default in V0.2 (`-SameClause off` stays the rollback), once you approve. It is independent of the cooldown setting; B could be re-evaluated with it later, but its recall gain under load is limited by `query_not_in_transcript`, not by false positives.
+
+**Remaining top causes of missed requests (all configurations):**
+1. Policy `query_not_in_transcript`: Gemini Nano returns a query that is not grounded in the line. Most often on short follow-ups such as "And show me the hiring plan", probably because it borrows the previous line given as context.
+2. Requests cut by a fixed 15 s chunk boundary.
+3. The V0.2 preflight answering NO_ACTION for the noisy-fixture Friday request.
+
+Each needs its own isolated A/B.
