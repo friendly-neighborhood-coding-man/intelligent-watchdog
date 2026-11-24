@@ -268,9 +268,15 @@ public class ClcxHelper : NativeWindow, IDisposable
     public bool OnDeviceReady { get { return Bridge != null && Bridge.Paired && Bridge.Connected && Bridge.ClassifierState == "on_device_ready"; } }
 
     // Meeting worker thread: one transcript line -> companion (on-device) or rules fallback.
-    public void Route(string speaker, string text, string context)
+    public void Route(string speaker, string text, string context, double offsetSec = -1)
     {
-        if (OnDeviceReady) { Bridge.Enqueue(speaker, text, context); return; }
+        if (OnDeviceReady)
+        {
+            long id = Bridge.Enqueue(speaker, text, context);
+            // Event id <-> transcript line (offset only, never text), so tests can trace each decision to its line.
+            if (id > 0 && offsetSec >= 0) Log("  event " + id + " <- " + speaker + " line at " + offsetSec.ToString("0.0") + " s");
+            return;
+        }
         var i = Watchdog.RuleClassifier.Classify(text);
         if (i.Action == Watchdog.Actions.None) return;
         var d = OnClassification(i, new Watchdog.BridgeEvent { Speaker = speaker, Text = text, Context = context });
@@ -880,7 +886,7 @@ public class MeetingAssist
         lock (tGate) foreach (var l in add) lines.Add("[" + l.Stamp() + "] " + l.Speaker + ": " + l.Text);
         // Each line becomes one short classification event with the previous line as context. Never the whole transcript.
         // Without a ready on-device companion, the deterministic rules classifier stands in (labelled rules_fallback).
-        foreach (var l in add) { host.Route(l.Speaker, l.Text, lastLine); lastLine = l.Text; }
+        foreach (var l in add) { host.Route(l.Speaker, l.Text, lastLine, l.OffsetSec); lastLine = l.Text; }
         string tail = Tail(2);
         ui.Post(_ => { if (tpanel != null && !aborted) tpanel.SetLive(tail); }, null);
     }

@@ -1,6 +1,7 @@
 # Creates a small synthetic document folder for the Trial V0.1 demo (fictional content only).
 # Default target: <repo>\demo-files (gitignored). Then: pwsh -File trial.ps1 -Enable -Folder D:\supporter\demo-files
-param([string]$Target = (Join-Path (Split-Path $PSScriptRoot -Parent) 'demo-files'))
+# -Decoys adds two synthetic files that a wrongly accepted request could match (false-positive test, report section 13).
+param([string]$Target = (Join-Path (Split-Path $PSScriptRoot -Parent) 'demo-files'), [switch]$Decoys)
 $ErrorActionPreference = 'Stop'
 $now = Get-Date
 $friday = $now.Date.AddDays(-((([int]$now.DayOfWeek) - 5 + 7) % 7)).AddHours(16)
@@ -14,6 +15,10 @@ $files = @(
     @{ p = 'Notes\Team offsite agenda.md'; t = "# Team offsite agenda (demo)`n"; d = $now.AddDays(-4) },
     @{ p = 'Notes\Vendor contract summary.md'; t = "# Vendor contract summary (demo)`n"; d = $now.AddDays(-30) }
 )
+if ($Decoys) {
+    $files += @{ p = 'Decks\Shared decks folder index.md'; t = "# Shared decks folder index (synthetic decoy)`n"; d = $now.AddDays(-1) }
+    $files += @{ p = 'Finance\IEA electricity forecast notes.md'; t = "# IEA electricity forecast notes (synthetic decoy)`n"; d = $now.AddDays(-1) }
+}
 foreach ($f in $files) {
     $path = Join-Path $Target $f.p
     New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null

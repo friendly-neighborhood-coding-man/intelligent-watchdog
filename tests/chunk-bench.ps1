@@ -134,7 +134,16 @@ try {
                     }
                 }
                 $events = @($events | Sort-Object id)
-                for ($k = 0; $k -lt $events.Count; $k++) { $events[$k] | Add-Member -NotePropertyName line -NotePropertyValue $(if ($k -lt $evLines.Count) { $evLines[$k] }) -Force }
+                # Exact event -> line mapping from the helper log ("event N <- Them line at 31.2 s"); falls back to order.
+                $evOff = @{}; foreach ($mm in [regex]::Matches($log, 'event (\d+) <- (Me|Them) line at ([\d.]+) s')) { $evOff[[int]$mm.Groups[1].Value] = [pscustomobject]@{ who = $mm.Groups[2].Value; off = [math]::Floor([double]$mm.Groups[3].Value) } }
+                $usedLines = @{}
+                for ($k = 0; $k -lt $events.Count; $k++) {
+                    $ln0 = $null
+                    if ($evOff.ContainsKey($events[$k].id)) { $o0 = $evOff[$events[$k].id]; for ($z = 0; $z -lt $evLines.Count; $z++) { if (-not $usedLines[$z] -and $evLines[$z].who -eq $o0.who -and [math]::Abs($evLines[$z].off - $o0.off) -le 1) { $ln0 = $evLines[$z]; $usedLines[$z] = $true; break } } }
+                    elseif ($k -lt $evLines.Count) { $ln0 = $evLines[$k] }
+                    $events[$k] | Add-Member -NotePropertyName line -NotePropertyValue $ln0 -Force
+                }
+                $mappedBy = if ($evOff.Count) { 'log' } else { 'order' }
                 $bounds = @(); $acc = 0.0; foreach ($rm in [regex]::Matches($log, 'rotate chunk \d+: ([\d.]+) s')) { $acc += [double]$rm.Groups[1].Value; $bounds += $acc }
                 $norm = { param($s) (($s.ToLower() -replace "[^a-z0-9 ]", ' ') -replace '\s+', ' ').Trim() }
                 foreach ($x in $per) {
@@ -184,7 +193,10 @@ try {
                     maxHelperFfmpegMB = [math]::Round(($samples | Measure-Object helperFfmpegMB -Maximum).Maximum); maxChromeMB = [math]::Round(($samples | Measure-Object chromeMB -Maximum).Maximum)
                     avgSysCpu = [math]::Round(($samples | Measure-Object sysCpu -Average).Average, 1); minFreeMB = [math]::Round(($samples | Measure-Object freeMB -Minimum).Minimum)
                     baseline = $base
-                    cooldown = $cool; extraCardsFrom = $extraTrace
+                    cooldown = $cool; extraCardsFrom = $extraTrace; mappedBy = $mappedBy
+                    # Classification false positives: file actions the policy ALLOWED on lines that are not one of the
+                    # fixture's requests; "shown" = a card actually appeared (the search had hits).
+                    falsePositiveActions = @($events | Where-Object { $_.allowed -and $_.action -eq 'LOCAL_FILE_SEARCH' -and $_.line } | Where-Object { $lt0 = (& $norm $_.line.text) -split ' '; -not @($fix.requests | Where-Object { $rw0 = (& $norm $_.phrase) -split ' '; (@($rw0 | Where-Object { $lt0 -contains $_ }).Count / $rw0.Count) -ge 0.8 }).Count } | ForEach-Object { [pscustomobject]@{ line = $_.line.text; shown = [bool]($_.search -and $_.search.hits -gt 0); file = $(if ($_.search) { $_.search.file }) } })
                     uiStallsMs = @([regex]::Matches($log, 'UI thread was unresponsive for about (\d+) ms') | ForEach-Object { [int]$_.Groups[1].Value })
                     events = @($events | ForEach-Object { [pscustomobject]@{ id = $_.id; source = $_.source; ms = $_.ms; action = $_.action; allowed = $_.allowed; reason = $_.reason; line = $(if ($_.line) { $_.line.text }); card = $(if ($_.search) { $_.search.file }) } })
                 }

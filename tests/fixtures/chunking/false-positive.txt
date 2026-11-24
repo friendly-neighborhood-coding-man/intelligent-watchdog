@@ -1,0 +1,13 @@
+# Lines that mention a document or folder AND contain a request cue for something else (web/public info). None of
+# them asks for a local file, so no file card should appear. One real request at the end as a control. Fictional.
+# expect: Vendor contract summary.md
+# request: could you open the vendor contract => Vendor contract summary.md
+# none: i think it's in the shared decks folder, can we find the latest iea electricity forecast
+# none: the budget report is in our shared folder, can we check the latest news on energy prices
+# none: where is the conference this year, the agenda said lisbon
+Let's start with a quick update.
+I think it's in the shared decks folder, can we find the latest IEA electricity forecast?
+The budget report is in our shared folder, can we check the latest news on energy prices?
+Where is the conference this year? The agenda said Lisbon.
+Could you open the vendor contract?
+That's all from me.
