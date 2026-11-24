@@ -526,3 +526,31 @@ I checked the source and ran mocked tests. No Firebase cloud call was made, and 
    - Say "Can we find the latest IEA electricity forecast?" (synthetic wording, no private data).
    - Expect a WEB card with a source link, or "Cloud search failed: <reason>" in the popup.
 6. Check the Firebase usage page afterwards. The Spark plan quota applies; Blaze is not needed and was not enabled.
+
+## 15. Phase 1 completion sprint summary (2026-11-25)
+
+All work is on `optimization/meeting-supporter-v0.2-preflight`, in **local commits, not pushed**: `fd488ff`, `d1433a5`, `ddb853e`, `254e1d0` and the design-doc commit. The only push was the approved one: `experiment/cooldown-policy` = `3a8e73a`. No merge to main, Classic mode unchanged, no performance work.
+
+**Flags and rollback (`trial.ps1`, then `-Restart`):**
+
+| Flag | Default | Rollback |
+|---|---|---|
+| `-SameClause on\|off` | on | `-SameClause off` |
+| `-ImplicitFiles on\|off` | off | `-ImplicitFiles off` |
+| Cloud search | off; per-meeting box | unchanged |
+
+The whole trial still rolls back with `-Disable -Restart`.
+
+**Phase 2 design:** `docs/PHASE2_WORKSPACE_DESIGN.md`. It covers Drive via `drive.file` and the Picker, then Docs, Sheets and Slides on the same grant, then read-only Calendar; writes only behind approval cards. Workspace retrieval is kept separate from Gemini inference, and the console steps are listed.
+
+**Remaining Phase 1 items that need the operator:**
+1. Human-voice teleprompter run with paragraph 3 actually skipped (`tests\live-voice.ps1`, `SPOKEN=0,1,3,4,5`).
+2. One real cloud-search test (section 14 steps). The default model name is unverified.
+3. Try implicit file references on real speech and look at the new cards. Then decide whether to turn them on by default.
+4. Approve real folders to index; it is still the demo folder only.
+5. Approve pushing the sprint commits.
+
+**Known functional limits, not addressed (out of this sprint's scope):**
+- Explicit requests missed by `query_not_in_transcript`, where Nano's query is not grounded in the spoken line.
+- Requests split by the 15 s chunk boundary.
+- Teleprompter creep of up to 4 words into a skipped paragraph.
