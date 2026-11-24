@@ -1,0 +1,10 @@
+# Synthetic meeting for the implicit file-reference check. Fictional; names only match the synthetic demo-files.
+# Format: [m:ss] Me|Them: text
+[0:02] Them: Good morning, everyone.
+[0:05] Them: Let's review the Q3 Budget Report.csv first.
+[0:09] Me: Sure, the numbers look fine to me.
+[0:12] Them: As I said, the Q3 Budget Report.csv is the reference.
+[0:16] Me: The Hiring plan 2027 still needs sign-off.
+[0:20] Them: The Q2 Budget Report.csv was deleted, so ignore it.
+[0:24] Me: Could you pull up the team offsite agenda?
+[0:28] Them: We need a better hiring process anyway.

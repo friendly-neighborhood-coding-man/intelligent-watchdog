@@ -107,7 +107,7 @@ namespace Watchdog
         public DateTime Modified { get; set; }
         public long Size { get; set; }
         public DateTime LastSeen { get; set; }
-        internal List<string> nameTok, dirTok;
+        internal List<string> nameTok, dirTok, titleTok;
         internal string typeTok;
     }
 
@@ -236,6 +236,7 @@ namespace Watchdog
         {
             string stem = Path.GetFileNameWithoutExtension(f.Name);
             f.nameTok = TextNorm.Content(stem);
+            f.titleTok = TextNorm.RawTokens(stem);
             var dirs = (Path.GetDirectoryName(f.Path) ?? "").Split('\\');
             f.dirTok = TextNorm.Content(string.Join(" ", dirs.Skip(Math.Max(0, dirs.Length - 3))));
             f.typeTok = TextNorm.Stem((f.Ext ?? "").TrimStart('.').ToLowerInvariant());
@@ -582,6 +583,127 @@ namespace Watchdog
         }
     }
 
+    // ---------------------------------------------------------------- implicit file references (off by default)
+    public class ImplicitRef
+    {
+        public string Status;    // "match", "ambiguous", "suppressed"
+        public string Reason;    // why suppressed: repeat, context_unavailable, explicit_request, extension_mismatch
+        public string Title;     // the matched title as written in the file name
+        public List<IndexedFile> Files = new List<IndexedFile>();
+        public override string ToString() { return Status + (string.IsNullOrEmpty(Reason) ? "" : " (" + Reason + ")") + ", " + Files.Count + " file(s)"; }
+    }
+
+    // Separate from the explicit request pathway (IntentPolicy, classifier, SameClauseRule): it notices a meeting
+    // line that names an indexed file exactly, e.g. "Let's review the Q3 Budget Report.csv", and offers its card.
+    // Deterministic and local: the whole file title (from the file name; case, spacing and punctuation ignored) must
+    // appear as consecutive words in one sentence. No semantic or partial matching. Only files already in the index,
+    // which only holds the folders the user picked. Never opens, shares or modifies anything.
+    public class ImplicitFileRefs
+    {
+        // A title without a spoken extension must be distinctive: 3+ words, a number, or a word that is not generic.
+        static readonly HashSet<string> Generic = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "notes","note","meeting","meetings","report","reports","plan","plans","deck","doc","document","draft","final","agenda",
+            "budget","update","updates","summary","minutes","review","list","new","old","copy","file","files","the","a","an","and",
+            "of","for","my","our","team","project","presentation","slides","sheet","data","misc","todo","ideas","info","overview"
+        };
+        // Context that says the file is gone, unavailable or not the point. Checked in the mention's own sentence.
+        static readonly Regex Unavailable = new Regex(@"\b(deleted|removed|trashed|lost|missing|corrupt(ed)?|unavailable|outdated|obsolete|superseded|unrelated|no longer|nothing to do with|forget (about )?|ignore|(don't|do not|doesn't|does not|didn't|did not|won't|will not) (have|exist|need|use|matter|apply)|(isn't|is not|wasn't|was not|aren't|are not|not) (relevant|related|available|there|the (right|one)))\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        // "budget report dot csv", "dot x l s x" -> ".csv", ".xlsx"
+        static readonly Regex SpokenExt = new Regex(@"\s+(?:dot|point)\s+((?:[a-z]\s){1,3}[a-z]\b|pdf|csv|docx?|xlsx?|pptx?|txt|md|key|json|png|jpe?g|numbers|pages)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex SentenceSplit = new Regex(@"[?!;]+|\.(?=\s|$)", RegexOptions.Compiled);
+        static readonly HashSet<string> ExtWords = new HashSet<string>(StringComparer.Ordinal) { "pdf","csv","doc","docx","xls","xlsx","ppt","pptx","txt","md","key","json","png","jpg","jpeg","numbers","pages" };
+
+        public int MinDistinctiveChars = 4;
+        readonly HashSet<string> shown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly object gate = new object();
+
+        public void Reset() { lock (gate) shown.Clear(); }
+        static string Key(IndexedFile f) { return f.Path + "|" + f.Modified.Ticks + "|" + f.Size; }
+        // Any card for this file (explicit or implicit) counts: the same unchanged file is not offered again.
+        public void MarkShown(IndexedFile f) { if (f != null) lock (gate) shown.Add(Key(f)); }
+
+        public static string Normalize(string text)
+        {
+            return SpokenExt.Replace(text ?? "", m => "." + Regex.Replace(m.Groups[1].Value, @"\s+", "").ToLowerInvariant());
+        }
+
+        bool Distinctive(List<string> title)
+        {
+            if (title.Count >= 3) return true;
+            if (title.Any(t => t.Any(char.IsDigit))) return true;
+            return title.Any(t => t.Length >= MinDistinctiveChars && !Generic.Contains(t));
+        }
+
+        class Cand { public IndexedFile F; public int Start, Len; public bool ExtSaid; }
+
+        public List<ImplicitRef> Detect(string text, IEnumerable<IndexedFile> files, Func<string, bool> exists = null)
+        {
+            exists = exists ?? File.Exists;
+            var results = new List<ImplicitRef>();
+            if (string.IsNullOrWhiteSpace(text) || files == null) return results;
+            var list = files.Where(f => f != null && f.titleTok != null && f.titleTok.Count > 0).ToList();
+            foreach (var sentence in SentenceSplit.Split(Normalize(text)))
+            {
+                var toks = TextNorm.RawTokens(sentence);
+                if (toks.Count == 0) continue;
+                var tokSet = new HashSet<string>(toks);
+                var cands = new List<Cand>();
+                var extMismatch = new List<IndexedFile>();
+                foreach (var f in list)
+                {
+                    var tt = f.titleTok;
+                    if (!tokSet.Contains(tt[0])) continue;
+                    string ext = (f.Ext ?? "").TrimStart('.').ToLowerInvariant();
+                    for (int i = 0; i + tt.Count <= toks.Count; i++)
+                    {
+                        int k = 0; while (k < tt.Count && toks[i + k] == tt[k]) k++;
+                        if (k < tt.Count) continue;
+                        string next = i + tt.Count < toks.Count ? toks[i + tt.Count] : null;
+                        bool extSaid = ext.Length > 0 && next == ext;
+                        // "the Q3 Budget Report.pdf" when only Q3 Budget Report.csv exists: a different file was named.
+                        bool otherExt = !extSaid && next != null && ExtWords.Contains(next) && Regex.IsMatch(sentence, @"\." + Regex.Escape(next) + @"\b", RegexOptions.IgnoreCase);
+                        if (otherExt) { extMismatch.Add(f); break; }
+                        if (!extSaid && !Distinctive(tt)) continue;
+                        cands.Add(new Cand { F = f, Start = i, Len = tt.Count + (extSaid ? 1 : 0), ExtSaid = extSaid });
+                        break;
+                    }
+                }
+                if (cands.Count == 0)
+                {
+                    if (extMismatch.Count > 0) results.Add(new ImplicitRef { Status = "suppressed", Reason = "extension_mismatch", Files = extMismatch.Distinct().ToList() });
+                    continue;
+                }
+                // A longer title wins over one it contains ("Q3 Budget Report v2" over "Q3 Budget Report").
+                int Words(Cand c) { return c.Len - (c.ExtSaid ? 1 : 0); }
+                cands = cands.Where(c => !cands.Any(o => o != c && o.Start <= c.Start && o.Start + Words(o) >= c.Start + Words(c) && Words(o) > Words(c))).ToList();
+                foreach (var span in cands.GroupBy(c => c.Start + ":" + Words(c)))
+                {
+                    var g = span.ToList();
+                    if (g.Any(c => c.ExtSaid)) g = g.Where(c => c.ExtSaid).ToList();   // the spoken extension narrows it down
+                    g = g.Where(c => exists(c.F.Path)).ToList();                           // never offer a missing file
+                    if (g.Count == 0) continue;
+                    var r = new ImplicitRef { Title = Path.GetFileNameWithoutExtension(g[0].F.Name), Files = g.Select(c => c.F).ToList() };
+                    if (IntentPolicy.LooksLikeFileRequest(sentence)) { r.Status = "suppressed"; r.Reason = "explicit_request"; }   // the explicit pathway owns it
+                    else if (Unavailable.IsMatch(sentence)) { r.Status = "suppressed"; r.Reason = "context_unavailable"; }
+                    else
+                    {
+                        r.Status = g.Count == 1 ? "match" : "ambiguous";
+                        string key = string.Join("\n", g.Select(c => Key(c.F)).OrderBy(x => x));
+                        lock (gate)
+                        {
+                            if (g.All(c => shown.Contains(Key(c.F))) || shown.Contains(key)) { r.Status = "suppressed"; r.Reason = "repeat"; }
+                            else if (g.Count == 1) shown.Add(Key(g[0].F));
+                            else shown.Add(key);   // an ambiguous offer is not repeated; picking one is up to the user
+                        }
+                    }
+                    results.Add(r);
+                }
+            }
+            return results;
+        }
+    }
+
     // Deterministic gate between any classifier and any action. The classifier proposes; this decides.
     public class IntentPolicy
     {
@@ -620,6 +742,9 @@ namespace Watchdog
         public void Reset() { lock (gate) { lastByAction.Clear(); lastByQuery.Clear(); seenEvents.Clear(); WebCount = 0; } }
 
         public static string CleanQuery(string q) { return TextNorm.Clean(q, 80); }
+
+        // The explicit-request test (cue + document word) on its own, for other pathways that must defer to it.
+        public static bool LooksLikeFileRequest(string s) { return FileCue.IsMatch(s ?? "") && FileThing.IsMatch(s ?? ""); }
 
         public Decision Evaluate(Intent intent, string sourceText, DateTime now)
         {

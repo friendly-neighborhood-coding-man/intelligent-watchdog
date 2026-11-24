@@ -274,6 +274,65 @@ foreach ($ok in @(@('Q3 budget report', 'Could you pull up the Q3 budget report?
 Assert-That ((Test-Clause $null 'IEA electricity forecast' $merged 'LOCAL_FILE_SEARCH' 'manual').Allowed) 'scope: manual file lookups are not subject to the rule'
 Assert-That ((Test-Clause $null 'latest IEA electricity forecast' $merged 'WEB_SEARCH').Reason -ne 'cue_and_document_in_different_clauses') 'scope: web search is not subject to the rule'
 
+# ------------------------------------------------------------------ implicit file references (separate pathway, default off)
+Write-Host 'I. Implicit file references'
+$rootI = Join-Path $work 'I'
+New-Fixture "$rootI\Finance\Q3 Budget Report.csv" 'q3' $now.AddDays(-5)
+New-Fixture "$rootI\Finance\Q3 Budget Report v2.xlsx" 'q3v2' $now.AddDays(-2)
+New-Fixture "$rootI\Archive\Vendor Contract.pdf" 'old' $now.AddDays(-200)
+New-Fixture "$rootI\Legal\Vendor Contract.docx" 'new' $now.AddDays(-4)
+New-Fixture "$rootI\Notes\Meeting notes.md" 'n' $now.AddDays(-1)
+New-Fixture "$rootI\Decks\Hiring plan.pptx" 'h' $now.AddDays(-6)
+New-Fixture "$work\Outside\Secret Merger Plan.docx" 'not indexed' $now
+$ixI = [Watchdog.FileIndex]::new((Join-Path $work 'index-i.json'), [string[]]@($rootI)); $ixI.Log = $log; $ixI.Start($false)
+function Get-Refs($det, [string]$text, $exists = $null) { @($det.Detect($text, $ixI.Snapshot(), $exists)) }
+function Show-Refs($r) { ($r | % { "$($_.Status)/$($_.Reason)/" + (($_.Files | % Name) -join '+') }) -join '; ' }
+$det = [Watchdog.ImplicitFileRefs]::new()
+$r = Get-Refs $det "Let's review the Q3 Budget Report.csv."
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'match' -and $r[0].Files[0].Name -eq 'Q3 Budget Report.csv') 'exact title with extension, no request words: card offered' (Show-Refs $r)
+$r = Get-Refs ([Watchdog.ImplicitFileRefs]::new()) "so let's review the q3   budget-report dot csv"
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'match' -and $r[0].Files[0].Name -eq 'Q3 Budget Report.csv') 'case, spacing, punctuation and a spoken "dot csv" are normalised' (Show-Refs $r)
+$r = Get-Refs ([Watchdog.ImplicitFileRefs]::new()) "The Q3 Budget Report v2 numbers look better."
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'match' -and $r[0].Files[0].Name -eq 'Q3 Budget Report v2.xlsx') 'a longer exact title wins over the title it contains' (Show-Refs $r)
+$r = Get-Refs ([Watchdog.ImplicitFileRefs]::new()) "Let's review the Q3 Budget Report.pdf"
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'suppressed' -and $r[0].Reason -eq 'extension_mismatch') 'a different spoken extension is not matched to another file' (Show-Refs $r)
+$detA = [Watchdog.ImplicitFileRefs]::new()
+$r = Get-Refs $detA "The Vendor Contract has a renewal clause."
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'ambiguous' -and $r[0].Files.Count -eq 2) 'ambiguous title (two folders): both offered, none picked' (Show-Refs $r)
+$r = Get-Refs $detA "Again, the Vendor Contract has a renewal clause."
+Assert-That ($r.Count -eq 1 -and $r[0].Reason -eq 'repeat') 'ambiguous offer is not repeated' (Show-Refs $r)
+$r = Get-Refs ([Watchdog.ImplicitFileRefs]::new()) "The Vendor Contract.pdf has a renewal clause."
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'match' -and $r[0].Files[0].Name -eq 'Vendor Contract.pdf') 'a spoken extension resolves the ambiguity' (Show-Refs $r)
+$r = Get-Refs $det "As I said, the Q3 Budget Report.csv is the reference."
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'suppressed' -and $r[0].Reason -eq 'repeat') 'repeated mention of the same unchanged file: no second card' (Show-Refs $r)
+(Get-Item "$rootI\Finance\Q3 Budget Report.csv").LastWriteTime = $now.AddMinutes(-1); $ixI.Reconcile()
+$r = Get-Refs $det "As I said, the Q3 Budget Report.csv is the reference."
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'match') 'the file changed since its card: offered again' (Show-Refs $r)
+$det2 = [Watchdog.ImplicitFileRefs]::new()
+foreach ($neg in @('We need a better hiring process.', "Let's take meeting notes.", 'Our budget report is late again.', 'The Q3 budget was approved.', "Let's review the Secret Merger Plan.")) {
+    $r = Get-Refs $det2 $neg
+    Assert-That ($r.Count -eq 0) "non-file or partial reference ignored: '$neg'" (Show-Refs $r)
+}
+$r = Get-Refs $det2 "Let's go through the Meeting notes.md quickly."
+Assert-That ($r.Count -eq 1 -and $r[0].Status -eq 'match') 'a generic title counts only with its extension spoken' (Show-Refs $r)
+$r = Get-Refs $det2 'The Hiring plan.pptx was deleted last week.'
+Assert-That ($r.Count -eq 1 -and $r[0].Reason -eq 'context_unavailable') 'context says the file was deleted: no card' (Show-Refs $r)
+$r = Get-Refs $det2 'The Q3 Budget Report v2 is not relevant to this discussion.'
+Assert-That ($r.Count -eq 1 -and $r[0].Reason -eq 'context_unavailable') 'context says the file is not relevant: no card' (Show-Refs $r)
+$r = Get-Refs ([Watchdog.ImplicitFileRefs]::new()) "Let's review the Q3 Budget Report.csv." ([Func[string, bool]] { param($p) $false })
+Assert-That ($r.Count -eq 0) 'a file missing on disk is never offered' (Show-Refs $r)
+# Explicit-request compatibility: the explicit pathway owns explicit requests; a card from it counts as shown.
+$det3 = [Watchdog.ImplicitFileRefs]::new()
+$ask = 'Could you pull up the Q3 Budget Report.csv?'
+$r = Get-Refs $det3 $ask
+Assert-That ($r.Count -eq 1 -and $r[0].Reason -eq 'explicit_request') 'explicit request: implicit pathway steps aside (no double card)' (Show-Refs $r)
+Assert-That ((Test-Clause $null 'Q3 budget report' $ask).Allowed) 'explicit request is still allowed by the explicit policy (same-clause rule on)'
+$det3.MarkShown($ixI.Snapshot().Where({ $_.Name -eq 'Q3 Budget Report.csv' })[0])
+$r = Get-Refs $det3 'Thanks, the Q3 Budget Report.csv is up.'
+Assert-That ($r.Count -eq 1 -and $r[0].Reason -eq 'repeat') 'after the explicit card, a later mention of that file is not offered again' (Show-Refs $r)
+Assert-That (-not ([Watchdog.ImplicitFileRefs].Assembly.GetTypes() | ? { $_.Name -eq 'ImplicitFileRefs' } | % { $_.GetMethods() } | ? { $_.Name -match 'Open|Share|Write|Delete' })) 'implicit pathway has no open, share, write or delete operation'
+$ixI.Dispose()
+
 Write-Host ("measurements: index {0} files in {1} ms at start; search {2} ms average" -f 6, $initMs, $searchMs)
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 Complete-Tests 'trial-core'

@@ -88,6 +88,8 @@ public class ClcxHelper : NativeWindow, IDisposable
     public Watchdog.FileIndex Files;
     public Watchdog.CompanionBridge Bridge;
     public Watchdog.IntentPolicy Policy = new Watchdog.IntentPolicy();
+    public bool ImplicitFileRefs;              // offer a card when a meeting line names an indexed file exactly (default off)
+    public Watchdog.ImplicitFileRefs Implicit = new Watchdog.ImplicitFileRefs();
     public string SyntheticFixture;
     public double SyntheticSpeed = 1.0;
     public bool LogPrivateText;
@@ -240,7 +242,7 @@ public class ClcxHelper : NativeWindow, IDisposable
             var sw = Stopwatch.StartNew();
             var hits = Files != null ? Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
             Log("  file search " + sw.ElapsedMilliseconds + " ms, " + hits.Count + " hits, card at " + DateTime.Now.ToString("HH:mm:ss.fff"));
-            if (hits.Count > 0) uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null);   // nothing found: stay silent
+            if (hits.Count > 0) { Implicit.MarkShown(hits[0].File); uiCtx.Post(_ => m.ShowFiles(d.Query, hits, intent.Source), null); }   // nothing found: stay silent
         }
         else if (!d.Allowed && d.Reason == "cloud_disabled")
             uiCtx.Post(_ => m.ShowNote("Web lookup possible; turn on Cloud search to allow it."), null);
@@ -252,11 +254,33 @@ public class ClcxHelper : NativeWindow, IDisposable
     // Meeting worker thread: one transcript line -> companion (on-device) or rules fallback.
     public void Route(string speaker, string text, string context)
     {
+        if (ImplicitFileRefs) DetectImplicit(text);
         if (OnDeviceReady) { Bridge.Enqueue(speaker, text, context); return; }
         var i = Watchdog.RuleClassifier.Classify(text);
         if (i.Action == Watchdog.Actions.None) return;
         var d = OnClassification(i, new Watchdog.BridgeEvent { Speaker = speaker, Text = text, Context = context });
         Log("  rules_fallback: " + i.Action + " -> " + d);
+    }
+
+    // Meeting worker thread. Separate from the explicit pathway above: exact, local title matches only (see ImplicitFileRefs).
+    void DetectImplicit(string text)
+    {
+        var m = meeting;
+        if (m == null || Files == null) return;
+        try
+        {
+            foreach (var r in Implicit.Detect(text, Files.Snapshot()))
+            {
+                Log("  implicit file reference: " + r + (r.Files.Count > 0 ? ", top " + r.Files[0].Id : "") + (r.Status == "suppressed" ? "" : ", card at " + DateTime.Now.ToString("HH:mm:ss.fff")));
+                if (r.Status == "match")
+                {
+                    var hits = new System.Collections.Generic.List<Watchdog.FileHit> { new Watchdog.FileHit { File = r.Files[0], Score = 1, Why = "named in the meeting" } };
+                    uiCtx.Post(_ => m.ShowFiles(r.Title, hits, "mentioned"), null);
+                }
+                else if (r.Status == "ambiguous") uiCtx.Post(_ => m.ShowAmbiguous(r.Title, r.Files), null);
+            }
+        }
+        catch (Exception ex) { Log("  implicit file reference failed: " + ex.Message); }
     }
 
     void OnWebResult(System.Text.Json.JsonElement b)
@@ -330,6 +354,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         try
         {
             Policy.Reset();
+            Implicit.Reset();
             if (Bridge != null) Bridge.ClearQueue();
             meeting = new MeetingAssist(this);
             meeting.Finished = () => { meeting = null; tray.Text = "clcx: ready"; WriteState(); };
@@ -777,7 +802,7 @@ public class MeetingAssist
     {
         tw = new Watchdog.TranscriptWriter(string.IsNullOrEmpty(host.TrialTranscriptDir) ? host.MeetingNotesDir : host.TrialTranscriptDir, started, host.Transcriber == "local" ? "local whisper.cpp, " + Path.GetFileName(host.WhisperModel) : host.Transcriber == "groq" ? "Groq " + host.GroqModel + ", cloud" : "synthetic fixture");
         host.Log("Meeting Supporter (trial) started, transcript: " + tw.TxtPath);
-        host.Log("  same-clause rule for file requests: " + (host.Policy.SameClauseRule ? "on" : "off (rollback)"));
+        host.Log("  same-clause rule for file requests: " + (host.Policy.SameClauseRule ? "on" : "off (rollback)") + ", implicit file references " + (host.ImplicitFileRefs ? "on" : "off"));
         worker = new Thread(() => { foreach (var a in work.GetConsumingEnumerable()) { try { a(); } catch (Exception ex) { host.Log("  meeting worker: " + ex.Message); } } }) { IsBackground = true, Name = "meeting worker" };
         worker.Start();
         tpanel = new Watchdog.TrialPanel(host.Transcriber == "groq" ? "Groq (cloud)" : host.Transcriber);
@@ -851,6 +876,7 @@ public class MeetingAssist
     public void ClassifierChanged() { if (tpanel != null) tpanel.SetClassifier(host.ClassifierLabel()); }
     public void ShowPairCode() { if (tpanel != null && host.Bridge != null) tpanel.SetNote("pair code " + host.Bridge.PairCode); }
     public void ShowFiles(string q, System.Collections.Generic.List<Watchdog.FileHit> hits, string source) { if (tpanel != null && !stopping) tpanel.AddFiles(q, hits, source); }
+    public void ShowAmbiguous(string title, System.Collections.Generic.List<Watchdog.IndexedFile> files) { if (tpanel != null && !stopping) tpanel.AddAmbiguous(title, files); }
     public void ShowWeb(string q, string ans, string title, string url, bool grounded, int n) { if (tpanel != null && !stopping) tpanel.AddWeb(q, ans, title, url, grounded, n); }
     DateTime lastNote = DateTime.MinValue;
     public void ShowNote(string s) { if (tpanel != null && !stopping && (DateTime.Now - lastNote).TotalSeconds > 60) { lastNote = DateTime.Now; tpanel.AddHint(s); } }
@@ -1397,6 +1423,8 @@ if ($Trial) {
     if ($null -ne $Trial.openTranscriptOnStop) { $h.OpenTranscriptOnStop = [bool]$Trial.openTranscriptOnStop }
     # Same-clause rule for explicit file requests: on by default, "sameClauseRule": false (trial.ps1 -SameClause off) rolls back.
     if ($null -ne $Trial.sameClauseRule) { $h.Policy.SameClauseRule = [bool]$Trial.sameClauseRule }
+    # Implicit file references (a file named exactly in the meeting gets a card without a request): off unless "implicitFileRefs": true.
+    $h.ImplicitFileRefs = [bool]$Trial.implicitFileRefs
     if ($Trial.chromeProfile) {
         $h.ChromeProfile = [Environment]::ExpandEnvironmentVariables([string]$Trial.chromeProfile)
         $h.ChromeExe = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1

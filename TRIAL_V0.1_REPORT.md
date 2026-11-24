@@ -353,3 +353,67 @@ Approved by the operator on 2026-11-25. The cooldown, pause-aware chunking and h
 - `tests\build.tests.ps1`: PASS. Companion `npm run build`: OK.
 - Live helper restart check: a short meeting with the default config logged "on". After `-SameClause off -Restart` it logged "off (rollback)". The helper was then restored to the default (on). The test transcripts were removed.
 - No acoustic benchmark was rerun here, as the operator instructed.
+
+## 12. Implicit file references (Phase 1 completion sprint, WP2; off by default)
+
+This is a new pathway, separate from the explicit request pathway (classifier, `IntentPolicy`, same-clause rule). It offers a file card when a meeting line names an indexed file exactly, without a request.
+
+**How it works.** `Watchdog.ImplicitFileRefs` in `src/TrialCore.cs` runs on each transcript line, on the meeting worker thread, before classification. Matching is deterministic and local:
+- **Normalisation:**
+  - Spoken extensions ("dot csv", "dot x l s x") are turned into ".csv" and ".xlsx".
+  - The text is split into sentences at `? ! ;` and at "." followed by a space. A dot inside a file name does not split.
+  - Text is tokenised like file names: case, spacing, `_ - .` and camelCase are ignored.
+- **Match rule:**
+  - The file's whole title (its name without the extension) must appear as consecutive words.
+  - Without the extension spoken, the title must be distinctive: 3 or more words, a number, or a word that is not generic. "Meeting notes" alone is not enough; "Meeting notes.md" is.
+  - There is no semantic or partial matching.
+- **Overlapping titles:** a longer title wins over one it contains ("Q3 Budget Report v2" over "Q3 Budget Report").
+- **Same title in several files:**
+  - A spoken extension can narrow the candidates down.
+  - If two or more files are still left, an "N files named …" card lets the user choose. Nothing is picked or opened.
+- **Suppressed, logged with the reason:**
+  - `repeat`: the same unchanged file (path, modified time and size) was already offered, by either pathway. The explicit card marks its file as shown.
+  - `context_unavailable`: the mention's sentence says deleted, missing, unavailable, not relevant, ignore, and similar.
+  - `extension_mismatch`: ".pdf" was said and only a ".csv" has that title.
+  - `explicit_request`: the sentence has a request cue and a document word. The explicit pathway owns it, so there is no double card.
+- **Scope and privacy:**
+  - It only uses the `FileIndex` snapshot, which only holds the user's chosen folders.
+  - A file missing on disk is never offered.
+  - No file content is read.
+  - The log records status, reason and file id, never meeting text.
+  - The UI reuses the file card, labelled "mentioned"; opening still needs a click.
+- **Config:** `trial.json` key `implicitFileRefs` (default false). `trial.ps1 -ImplicitFiles on|off`, and `-Status` shows it. At meeting start the helper logs "implicit file references on/off".
+
+**Tests:** 22 checks in `tests\trial-core.tests.ps1`, section I. All files are synthetic, in a temporary folder. They cover:
+- exact title with extension
+- normalisation of case, punctuation and spoken extension
+- longest title wins
+- extension mismatch
+- an ambiguous title (two folders), its non-repetition, and resolution by extension
+- repeated mention, and a new offer after the file changed
+- five non-file or partial references, including a file outside the indexed folders
+- a generic title only with its extension
+- "deleted" and "not relevant" context
+- a missing file
+- explicit-request compatibility: the implicit pathway steps aside, the explicit policy still allows the request, and a later mention after the explicit card is a repeat
+- no open, share, write or delete operation on the class
+
+Full suite: 130 passed, 0 failed. `tests\build.tests.ps1`: PASS.
+
+**Live check (synthetic transcriber, `tests\fixtures\implicit-meeting.txt`, demo-files index, companion not paired so the explicit path used the rules fallback).** The helper log showed one result per line:
+
+| Line | Result |
+|---|---|
+| "Let's review the Q3 Budget Report.csv first." | match, card |
+| The same file again | suppressed (repeat) |
+| "The Hiring plan 2027 still needs sign-off." | match, card |
+| "The Q2 Budget Report.csv was deleted, so ignore it." | suppressed (context_unavailable) |
+| "Could you pull up the team offsite agenda?" | suppressed (explicit_request); the explicit path showed its card |
+| "We need a better hiring process anyway." | nothing |
+
+The helper was restored to defaults afterwards (implicit off, local transcriber) and the test transcript was removed.
+
+**Not verified:**
+- I did not visually inspect the new "mentioned" and ambiguous cards on screen. Taking a desktop screenshot needs a permission prompt, and the operator was away.
+- Behaviour on real Whisper output from human speech is untested. Whisper may write "Q3 budget report dot CSV" or drop the extension; the spoken-extension rule covers the first case.
+- The feature stays off by default until the operator has tried it.

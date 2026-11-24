@@ -114,7 +114,7 @@ namespace Watchdog
         // A local file result. Opens only when clicked.
         public void AddFiles(string query, List<FileHit> hits, string source)
         {
-            string src = source == "on_device" ? "on-device" : source == "rules_fallback" ? "rules fallback" : "you asked";
+            string src = source == "on_device" ? "on-device" : source == "rules_fallback" ? "rules fallback" : source == "mentioned" ? "mentioned" : "you asked";
             if (hits.Count == 0)
             {
                 var e = Card("FILE  ·  " + src, Color.DimGray);
@@ -143,6 +143,17 @@ namespace Watchdog
             }
         }
 
+        // Several indexed files have the title that was mentioned: list them and let the user pick. Nothing is chosen for them.
+        public void AddAmbiguous(string title, List<IndexedFile> files)
+        {
+            var p = Card("FILE  ·  mentioned  ·  " + files.Count + " files named \"" + Trunc(title, 34) + "\"", Color.SlateGray);
+            var pick = new LinkLabel { Text = "choose which one…", AutoSize = true, Location = new Point(4, 17), Font = new Font("Segoe UI", 9f) };
+            var tip = new ToolTip();
+            tip.SetToolTip(pick, string.Join("\n", files.ConvertAll(f => f.Path)));
+            pick.LinkClicked += (s, e) => { var m = new ContextMenuStrip(); foreach (var f in files) { var ff = f; m.Items.Add(Trunc(ff.Name, 40) + "   (" + Trunc(Path.GetDirectoryName(ff.Path), 40) + ")", null, (a, b) => Open(ff.Path, false)); } m.Show(pick, new Point(0, pick.Height)); };
+            p.Controls.Add(pick);
+            p.Controls.Add(new Label { Text = "not opened; pick one if you need it", AutoSize = true, ForeColor = Color.Gray, Font = new Font("Segoe UI", 7.5f), Location = new Point(4, 37) });
+        }
         // A cited web result. Full answer and Google Search suggestions are shown in the companion page.
         public void AddWeb(string query, string answer, string title, string url, bool grounded, int sourceCount)
         {

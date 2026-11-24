@@ -63,6 +63,17 @@ Gemini Nano needs about 20 GB free on the drive that holds the Chrome profile, w
 
 A spoken file request only gets a card when the request word ("pull up", "find", "open"), the document word ("report", "deck", "folder") and most of the query words are in the **same clause**. This stops two sentences merged by transcription, such as "It's in the shared decks folder. Can we find the latest IEA forecast?", from turning into a file card. The rule covers only explicit spoken file requests: it does not apply to manual lookups or web search. To turn it off: `pwsh -File D:\supporter\trial.ps1 -SameClause off -Restart` (`-SameClause on` turns it back on, which is the default).
 
+**Implicit file references (off by default).** Turn this on with `pwsh -File D:\supporter\trial.ps1 -ImplicitFiles on -Restart`, and off again with `-ImplicitFiles off -Restart`. When it is on, a line that names an indexed file exactly, such as "Let's review the Q3 Budget Report.csv", gets a **FILE · mentioned** card without anyone asking for it.
+- **What counts as a match:** the whole title from the file name, as consecutive words in one sentence. Case, spacing and punctuation don't matter, and a spoken extension ("dot csv") counts.
+- **Short, generic titles** such as "Meeting notes" only count with their extension said aloud.
+- **Several files with the same title:** the card lists them and you pick one. Nothing is opened for you.
+- **No card is offered when:**
+  - the same unchanged file is named again
+  - the sentence says the file is deleted, missing or not relevant
+  - a different extension is named
+  - the line is an explicit request, which the request pathway handles instead
+- **Limits:** it only sees files in the indexed folders and never reads, opens, shares or changes them. It is separate from the explicit request pathway and its same-clause rule.
+
 If the companion is closed or Gemini Nano is unavailable, the popup says so and the helper uses a deterministic rules classifier instead. Its cards are labelled **rules fallback**, never on-device.
 
 ### Rollback
