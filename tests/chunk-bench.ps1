@@ -83,6 +83,9 @@ try {
             # Companion: pairing via a short setup meeting, then on-device readiness or abort.
             $cdir = Join-Path $out ("r{0}-{1}-companion" -f ($r + 1), $cfg); New-Item -ItemType Directory -Force $cdir | Out-Null
             $sw = [Diagnostics.Stopwatch]::StartNew(); while ((Get-HelperState).companionConnected -and $sw.Elapsed.TotalSeconds -lt 60) { Start-Sleep 1 }
+            # The companion profile belongs to the benchmark while it runs: close any Chrome left on it.
+            Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -match 'chrome-companion' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep 2
             $m = Start-Meeting; $code = Get-PairCode $m; Stop-Meeting
             $job = Start-Job -ScriptBlock { param($dir, $c, $w) Set-Location $dir; node test\acoustic-companion.mjs 47613 $c D:\AI\chrome-companion $w --no-teleprompter 2>&1 } -ArgumentList (Join-Path $root 'companion'), $code, $cdir
             $sw.Restart(); while (-not (Test-Path "$cdir\companion.ready") -and -not (Test-Path "$cdir\companion.failed") -and $job.State -eq 'Running' -and $sw.Elapsed.TotalSeconds -lt 260) { Start-Sleep 1 }

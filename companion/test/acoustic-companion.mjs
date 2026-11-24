@@ -19,12 +19,20 @@ const fail = async (ctx, page, why, extra = {}) => {
 };
 
 let ctx;
-try {
-  ctx = await chromium.launchPersistentContext(profile, {
-    executablePath: process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: false, ignoreDefaultArgs: true, viewport: null,
-    args: ['--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank'],
-  });
-} catch (e) { await fail(null, null, 'Chrome did not launch: ' + e.message); }
+// A Chrome still holding this profile (for example one killed a moment ago) makes the new one hand over and exit
+// at once ('opened in existing session'). Retry a few times before giving up.
+for (let attempt = 1; attempt <= 3 && !ctx; attempt++) {
+  try {
+    ctx = await chromium.launchPersistentContext(profile, {
+      executablePath: process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: false, ignoreDefaultArgs: true, viewport: null,
+      args: ['--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank'],
+    });
+  } catch (e) {
+    if (attempt === 3) await fail(null, null, 'Chrome did not launch after 3 attempts: ' + e.message);
+    console.error('Chrome launch attempt ' + attempt + ' failed; retrying in 5 s');
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
 await ctx.grantPermissions(['microphone'], { origin });
 const hosts = new Set();
 ctx.on('request', (r) => { const h = new URL(r.url()).hostname; if (!['localhost', '127.0.0.1'].includes(h)) hosts.add(h); });
