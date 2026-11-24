@@ -111,7 +111,8 @@ try {
                 Stop-Meeting
                 $log = Read-LogSince $m.LogMark
                 $mode2 = [regex]::Match($log, 'chunking: (.+)').Groups[1].Value.Trim()
-                $cards = @([regex]::Matches($log, 'file search \d+ ms, (\d+) hits, top (\S+), card at (\d\d:\d\d:\d\d\.\d{3})') | ForEach-Object { [pscustomobject]@{ file = (Get-FileName $_.Groups[2].Value); at = [datetime]::ParseExact($_.Groups[3].Value, 'HH:mm:ss.fff', $null); used = $false } })
+                # Only searches with hits put a card on screen (0 hits = silent).
+                $cards = @([regex]::Matches($log, 'file search \d+ ms, ([1-9]\d*) hits, top (\S+), card at (\d\d:\d\d:\d\d\.\d{3})') | ForEach-Object { [pscustomobject]@{ file = (Get-FileName $_.Groups[2].Value); at = [datetime]::ParseExact($_.Groups[3].Value, 'HH:mm:ss.fff', $null); used = $false } })
                 $per = foreach ($q in $fix.requests) {
                     $spokenEnd = $playStart.LocalDateTime.AddMilliseconds($q.endMs)
                     if ($q.file -eq 'SUPPRESSED') { [pscustomobject]@{ phrase = $q.phrase; expected = 'no card (duplicate)'; latencySec = $null; outcome = 'checked below' }; continue }
