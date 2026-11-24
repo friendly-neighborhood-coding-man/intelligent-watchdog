@@ -258,6 +258,22 @@ $ext = (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Silentl
 Assert-That (-not $ext) 'bridge: port released after dispose'
 Assert-That (-not ($logLines | ? { $_ -match 'Q3 budget report' })) 'bridge: raw meeting text is not logged by default'
 
+# ------------------------------------------------------------------ same-clause rule (default on, off = rollback)
+Write-Host 'H. Same-clause rule for explicit file requests'
+function Test-Clause($on, [string]$q, [string]$text, [string]$action = 'LOCAL_FILE_SEARCH', [string]$source = 'on_device') { $pol = [Watchdog.IntentPolicy]::new(); if ($null -ne $on) { $pol.SameClauseRule = $on }; $i = [Watchdog.Intent]::new(); $i.Action = $action; $i.Query = $q; $i.Source = $source; $i.EventId = 1; $pol.Evaluate($i, $text, (Get-Date)) }
+$merged = "I think it's in the shared decks folder. Can we find the latest IEA electricity forecast?"
+Assert-That ([Watchdog.IntentPolicy]::new().SameClauseRule) 'default: same-clause rule is on'
+Assert-That ((Test-Clause $null 'IEA electricity forecast' $merged).Reason -eq 'cue_and_document_in_different_clauses') 'default: merged decks/IEA segment refused (cue and document word in different sentences)'
+Assert-That ((Test-Clause $false 'IEA electricity forecast' $merged).Allowed) 'rollback (off): previous behaviour, the merged segment is allowed'
+Assert-That ((Test-Clause $null 'shared decks folder' $merged).Reason -eq 'cue_and_document_in_different_clauses') 'default: refused whichever query the model picks'
+Assert-That ((Test-Clause $null 'IEA electricity forecast' "I think it's in the shared decks folder, can we find the latest IEA electricity forecast?").Reason -eq 'cue_and_document_in_different_clauses') 'default: comma-joined variant refused too'
+Assert-That (-not (Test-Clause $null 'agenda' 'Where is the conference this year? The agenda said Lisbon.').Allowed) 'default: "where is the conference? the agenda said ..." refused'
+foreach ($ok in @(@('Q3 budget report', 'Could you pull up the Q3 budget report?'), @('presentation from Friday', 'Thanks. While you do that, where did I save the presentation from Friday?'), @('vendor contract', 'Also open the vendor contract.'), @('hiring plan', 'And show me the hiring plan.'), @('team offsite agenda', 'Can you open the team offsite agenda?'), @('Q3 budget report', 'Give me a second. Could you pull up the Q3 budget report again?'))) {
+    Assert-That ((Test-Clause $null $ok[0] $ok[1]).Allowed) "default: real request still allowed: '$($ok[1])'"
+}
+Assert-That ((Test-Clause $null 'IEA electricity forecast' $merged 'LOCAL_FILE_SEARCH' 'manual').Allowed) 'scope: manual file lookups are not subject to the rule'
+Assert-That ((Test-Clause $null 'latest IEA electricity forecast' $merged 'WEB_SEARCH').Reason -ne 'cue_and_document_in_different_clauses') 'scope: web search is not subject to the rule'
+
 Write-Host ("measurements: index {0} files in {1} ms at start; search {2} ms average" -f 6, $initMs, $searchMs)
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 Complete-Tests 'trial-core'

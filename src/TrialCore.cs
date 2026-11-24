@@ -589,6 +589,11 @@ namespace Watchdog
         public int MaxWebPerSession = 5;
         public TimeSpan Cooldown = TimeSpan.FromSeconds(8);
         public TimeSpan DedupWindow = TimeSpan.FromMinutes(3);
+        // Same-clause rule (default on; trial.ps1 -SameClause off is the rollback). Applies ONLY to the explicit
+        // file-request pathway: a classifier-proposed LOCAL_FILE_SEARCH from speech. It does not apply to manual
+        // lookups, web search, or any future implicit file-reference detection (for example an exact filename said
+        // in passing), which must be a separate capability with its own checks, not routed through this rule.
+        public bool SameClauseRule = true;
         public int WebCount;
         readonly Dictionary<string, DateTime> lastByAction = new Dictionary<string, DateTime>();
         readonly Dictionary<string, DateTime> lastByQuery = new Dictionary<string, DateTime>();
@@ -598,7 +603,19 @@ namespace Watchdog
         static readonly Regex FileCue = new Regex(@"\b(pull (it |that |this )?up|bring (it |that |this )?up|open|find|show|share|where(?:'s| is| are| did| do)|do (you|we|i) have|can (you|we|i|someone) (get|grab|send|find|open|share|pull)|look (for|up)|dig (up|out)|locate|have (it|that) handy|put (it|that) on (the )?screen|screen ?share)\b", RegexOptions.IgnoreCase);
         // A file request names a document, or says it is ours/saved. "the latest IEA forecast" is not a file request.
         static readonly Regex FileThing = new Regex(@"\b(file|files|report|deck|presentation|slides?|spreadsheet|sheet|document|doc|docs|pdf|budget|invoice|contract|proposal|memo|minutes|agenda|plan|roadmap|draft|notes|folder|xlsx|docx|pptx|csv|figures|numbers|my|our|i saved|we saved|i sent|you sent)\b", RegexOptions.IgnoreCase);
-        static readonly Regex WebCue = new Regex(@"\b(look (it |that )?up|search|google|find|check|what(?:'s| is| are| was| were)|latest|current|recent|today'?s?|forecast|news|how (much|many)|who (is|won|was)|when (is|was|did))\b", RegexOptions.IgnoreCase);
+        static readonly Regex ClauseSplit = new Regex(@"[.?!;]+|,", RegexOptions.Compiled);
+        // True when one clause holds the request cue, the document word and at least half of the query words.
+        static bool AnyClauseIsFileRequest(string text, List<string> queryTokens)
+        {
+            foreach (var clause in ClauseSplit.Split(text))
+            {
+                if (!FileCue.IsMatch(clause) || !FileThing.IsMatch(clause)) continue;
+                var ct = new HashSet<string>(TextNorm.Content(clause));
+                if (queryTokens.Count(x => ct.Contains(x)) * 2 >= queryTokens.Count) return true;
+            }
+            return false;
+        }
+        static readonly Regex WebCue =new Regex(@"\b(look (it |that )?up|search|google|find|check|what(?:'s| is| are| was| were)|latest|current|recent|today'?s?|forecast|news|how (much|many)|who (is|won|was)|when (is|was|did))\b", RegexOptions.IgnoreCase);
 
         public void Reset() { lock (gate) { lastByAction.Clear(); lastByQuery.Clear(); seenEvents.Clear(); WebCount = 0; } }
 
@@ -628,6 +645,9 @@ namespace Watchdog
                 {
                     if (d.Action == Actions.File && !FileCue.IsMatch(sourceText ?? "")) { d.Reason = "no_request_cue"; return d; }
                     if (d.Action == Actions.File && !FileThing.IsMatch(sourceText ?? "")) { d.Reason = "not_a_document"; return d; }
+                    // Same-clause rule: stops merged segments like "it's in the shared decks folder. Can we find the
+                    // latest IEA forecast?" where the cue and the document word come from different sentences.
+                    if (d.Action == Actions.File && SameClauseRule && !AnyClauseIsFileRequest(sourceText ?? "", qt)) { d.Reason = "cue_and_document_in_different_clauses"; return d; }
                     if (d.Action == Actions.Web && !WebCue.IsMatch(sourceText ?? "")) { d.Reason = "no_request_cue"; return d; }
                 }
 

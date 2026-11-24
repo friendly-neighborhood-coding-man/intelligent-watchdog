@@ -777,6 +777,7 @@ public class MeetingAssist
     {
         tw = new Watchdog.TranscriptWriter(string.IsNullOrEmpty(host.TrialTranscriptDir) ? host.MeetingNotesDir : host.TrialTranscriptDir, started, host.Transcriber == "local" ? "local whisper.cpp, " + Path.GetFileName(host.WhisperModel) : host.Transcriber == "groq" ? "Groq " + host.GroqModel + ", cloud" : "synthetic fixture");
         host.Log("Meeting Supporter (trial) started, transcript: " + tw.TxtPath);
+        host.Log("  same-clause rule for file requests: " + (host.Policy.SameClauseRule ? "on" : "off (rollback)"));
         worker = new Thread(() => { foreach (var a in work.GetConsumingEnumerable()) { try { a(); } catch (Exception ex) { host.Log("  meeting worker: " + ex.Message); } } }) { IsBackground = true, Name = "meeting worker" };
         worker.Start();
         tpanel = new Watchdog.TrialPanel(host.Transcriber == "groq" ? "Groq (cloud)" : host.Transcriber);
@@ -1394,6 +1395,8 @@ if ($Trial) {
     # Trial transcripts stay out of synced folders (Documents may be redirected to OneDrive). Classic keeps $MeetingNotesDir.
     $h.TrialTranscriptDir = if ($Trial.transcriptDir) { [Environment]::ExpandEnvironmentVariables([string]$Trial.transcriptDir) } else { 'D:\AI\WatchdogPrivate\Transcripts' }
     if ($null -ne $Trial.openTranscriptOnStop) { $h.OpenTranscriptOnStop = [bool]$Trial.openTranscriptOnStop }
+    # Same-clause rule for explicit file requests: on by default, "sameClauseRule": false (trial.ps1 -SameClause off) rolls back.
+    if ($null -ne $Trial.sameClauseRule) { $h.Policy.SameClauseRule = [bool]$Trial.sameClauseRule }
     if ($Trial.chromeProfile) {
         $h.ChromeProfile = [Environment]::ExpandEnvironmentVariables([string]$Trial.chromeProfile)
         $h.ChromeExe = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1

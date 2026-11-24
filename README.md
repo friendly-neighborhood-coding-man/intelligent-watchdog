@@ -61,6 +61,8 @@ Gemini Nano needs about 20 GB free on the drive that holds the Chrome profile, w
 5. **Teleprompter** opens a script page that follows your speech on device (Chrome's on-device speech recognition; it refuses to use cloud recognition). Click a word or use the arrow keys to jump.
 6. Press **Ctrl+Alt+M** or **Stop**. The complete transcript is saved as `Meeting <date> transcript.txt` and `.md` in `Documents\Meeting notes` and opened. It is written line by line during the meeting, so it survives crashes and failing services.
 
+A spoken file request only gets a card when the request word ("pull up", "find", "open"), the document word ("report", "deck", "folder") and most of the query words are in the **same clause**. This stops two sentences merged by transcription, such as "It's in the shared decks folder. Can we find the latest IEA forecast?", from turning into a file card. The rule covers only explicit spoken file requests: it does not apply to manual lookups or web search. To turn it off: `pwsh -File D:\supporter\trial.ps1 -SameClause off -Restart` (`-SameClause on` turns it back on, which is the default).
+
 If the companion is closed or Gemini Nano is unavailable, the popup says so and the helper uses a deterministic rules classifier instead. Its cards are labelled **rules fallback**, never on-device.
 
 ### Rollback

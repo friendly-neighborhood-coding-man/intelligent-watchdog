@@ -332,3 +332,24 @@ Not proposed now:
 - Concurrent Whisper (CPU and RAM feasibility not benchmarked; you asked not to).
 - A reused Nano session (needs an SDK option).
 - A smaller Whisper model (base.en is already the smallest English model with low WER here).
+
+## 11. Same-clause rule promoted to V0.2 (2026-11-25)
+
+Approved by the operator on 2026-11-25. The cooldown, pause-aware chunking and harness experiments stay on their own branches; only the rule itself was brought here. The evidence (decoy reproduction of the false positive, and an independent A/B of the rule in quiet and video-call load conditions) is in sections 13 and 14 of the report on `experiment/cooldown-policy`.
+
+**Change:**
+- `IntentPolicy.SameClauseRule` is now **on by default**. A file request proposed from speech is allowed only if one clause (split at `. ? ! ;` and commas) holds the request cue, the document word and at least half of the query words. Otherwise the request is refused with `cue_and_document_in_different_clauses`.
+- **Scope:** only the explicit, classifier-proposed `LOCAL_FILE_SEARCH` pathway. Manual lookups and web search are not affected. Future implicit file-reference detection (for example an exact file name said in passing) must be a separate pathway and must not go through this rule.
+- **Rollback:** `trial.ps1 -SameClause off -Restart` writes `"sameClauseRule": false` to `trial.json`. `trial.ps1 -Status` shows the state. At meeting start the helper logs "same-clause rule for file requests: on" (or "off (rollback)").
+- **Unchanged:** global 8 s cooldown, fixed 15 s chunks, Classic mode.
+
+**Verification on this branch:**
+- `tests\trial-core.tests.ps1`: 108 passed, 0 failed. This includes 15 new checks:
+  - the rule is on by default
+  - with the rule on, the merged and comma-joined decoy segments and the "where is the conference … agenda" pair are refused
+  - six real requests from the fixtures are still allowed
+  - rollback restores the old behaviour
+  - manual and web lookups are out of scope
+- `tests\build.tests.ps1`: PASS. Companion `npm run build`: OK.
+- Live helper restart check: a short meeting with the default config logged "on". After `-SameClause off -Restart` it logged "off (rollback)". The helper was then restored to the default (on). The test transcripts were removed.
+- No acoustic benchmark was rerun here, as the operator instructed.
