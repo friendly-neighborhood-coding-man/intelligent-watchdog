@@ -241,6 +241,33 @@ $r = Invoke-Bridge POST '/api/classification' @{ eventId = $id3; source = 'cloud
 Assert-That ($r.Code -eq 400) 'bridge: only on_device or rules_fallback sources are accepted'
 $r = Invoke-Bridge POST '/api/classification' @{ eventId = 99999; source = 'on_device'; result = '{"action":"NO_ACTION"}' } $auth
 Assert-That ($r.Code -eq 409) 'bridge: unknown event id refused'
+# Cloud web search (mocked companion: no Firebase, no network). Off by default; only approved queries come back.
+Assert-That (-not [Watchdog.IntentPolicy]::new().CloudEnabled) 'cloud: web search is off by default in the policy'
+$webAsk = 'Can we find the latest IEA electricity forecast?'
+$w0 = $br.Enqueue('Them', $webAsk, '')
+$r = Invoke-Bridge POST '/api/classification' @{ eventId = $w0; source = 'on_device'; result = '{"action":"WEB_SEARCH","query":"latest IEA electricity forecast"}' } $auth
+$dec = $r.Body | ConvertFrom-Json
+Assert-That (-not $dec.allowed -and $dec.reason -eq 'cloud_disabled' -and $dec.query -eq '') 'cloud: without consent the request is refused and no query is handed out'
+$r = Invoke-Bridge POST '/api/web-result' @{ eventId = $w0; query = 'latest IEA electricity forecast'; answer = 'x'; grounded = $true; sources = @(@{ uri = 'https://example.org'; title = 't' }) } $auth
+Assert-That ($r.Code -eq 409) 'cloud: a web result for a search that was not approved is refused'
+$policy.CloudEnabled = $true
+$w1 = $br.Enqueue('Them', $webAsk, '')
+$r = Invoke-Bridge POST '/api/classification' @{ eventId = $w1; source = 'on_device'; result = '{"action":"WEB_SEARCH","query":"latest IEA electricity forecast"}' } $auth
+$dec = $r.Body | ConvertFrom-Json
+Assert-That ($dec.allowed -and $dec.query -eq 'latest IEA electricity forecast') 'cloud: with consent, the explicit request is approved with the short query only'
+$r = Invoke-Bridge POST '/api/web-result' @{ eventId = $w1; query = 'something else entirely'; answer = 'x' } $auth
+Assert-That ($r.Code -eq 409) 'cloud: a result for a different query than the approved one is refused'
+$policy.Cooldown = [TimeSpan]::Zero   # two web searches in a row for the next checks
+$w3 = $br.Enqueue('Them', 'And can we check the latest IEA electricity forecast for Spain?', '')
+$dec3 = (Invoke-Bridge POST '/api/classification' @{ eventId = $w3; source = 'on_device'; result = '{"action":"WEB_SEARCH","query":"latest IEA electricity forecast Spain"}' } $auth).Body | ConvertFrom-Json
+$wid = if ($dec3.allowed) { $w3 } else { $null }
+if ($wid) {
+    $r = Invoke-Bridge POST '/api/web-result' @{ eventId = $wid; query = $dec3.query; error = 'App Check is not configured' } $auth
+    Assert-That ($r.Code -eq 200) 'cloud: a failed approved search can be reported to the helper (popup note, no card)'
+    $r = Invoke-Bridge POST '/api/web-result' @{ eventId = $wid; query = $dec3.query; answer = 'x' } $auth
+    Assert-That ($r.Code -eq 409) 'cloud: each approved search produces at most one result'
+} else { Assert-That $false 'cloud: second approved search for the result checks' "reason=$($dec3.reason)" }
+$policy.CloudEnabled = $false; $policy.Cooldown = [TimeSpan]::FromSeconds(8)
 $r = Invoke-Bridge POST '/api/status' @{ classifier = 'ON_DEVICE_UNAVAILABLE'; detail = 'LanguageModel missing' } $auth
 Assert-That ($r.Code -eq 200 -and $br.ClassifierState -eq 'ON_DEVICE_UNAVAILABLE') 'bridge: companion reports ON_DEVICE_UNAVAILABLE'
 $big = @{ classifier = 'x' * 40000 }

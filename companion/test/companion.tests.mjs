@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { ScriptTracker } from '../src/align.js';
 import { paragraphVerdicts, bigJumps, rebuildResults } from './tp-metrics.mjs';
 import { parseIntent, toJsonSchema, intentSchema, buildPrompt, onDeviceApiPresent, ACTIONS } from '../src/classifier.js';
-import { extractGrounding } from '../src/web.js';
+import { extractGrounding, runWebSearch, ensureAppCheck } from '../src/web.js';
+import { InferenceMode } from 'firebase/ai';
 
 const SCRIPT = `Good morning everyone and thank you for joining this quarterly review.
 
@@ -173,6 +174,47 @@ test('rebuilding truncated recognition logs (live harness shows only the last 12
   assert.equal(ev[1].text, long);
   assert.equal(ev[2].isFinal, true);
   assert.equal(ev[3].text, 'we plan');
+});
+
+// ---- cloud web search, mocked: no Firebase project, no network, no paid call
+test('cloud search: only the short approved query is sent, in-cloud mode with Google Search grounding', async () => {
+  let seen = null, prompt = null;
+  const fake = (ai, params) => { seen = params; return { generateContent: async (p) => { prompt = p; return { response: { text: () => 'About 3% growth.', candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://www.iea.org/x', title: 'IEA' } }], groundingSupports: [{}] } }] } }; } }; };
+  const r = await runWebSearch({}, 'latest IEA electricity forecast', 'some-model', fake);
+  assert.equal(seen.mode, InferenceMode.ONLY_IN_CLOUD);
+  assert.equal(seen.inCloudParams.model, 'some-model');
+  assert.deepEqual(seen.inCloudParams.tools, [{ googleSearch: {} }]);
+  assert.ok(prompt.endsWith('Question: latest IEA electricity forecast') && prompt.length < 140, prompt);
+  assert.equal(r.grounded, true);
+  assert.deepEqual(r.sources, [{ title: 'IEA', uri: 'https://www.iea.org/x' }]);
+});
+
+test('cloud search: no grounding metadata means no citations, and URLs in the answer text are not made into sources', async () => {
+  const fake = () => ({ generateContent: async () => ({ response: { text: () => 'See https://made-up.example/report for details.', candidates: [{}] } }) });
+  const r = await runWebSearch({}, 'q', 'm', fake);
+  assert.equal(r.grounded, false);
+  assert.deepEqual(r.sources, []);
+  const partial = extractGrounding({ candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://a.example', title: 'A' } }, { web: { uri: 'http://plain.example' } }] } }] });
+  assert.equal(partial.grounded, false, 'sources without grounding supports are not "verified"');
+  assert.deepEqual(partial.sources.map((s) => s.uri), ['https://a.example']);
+});
+
+test('cloud search: missing model, API errors and offline fail as errors (no fabricated result)', async () => {
+  let called = false;
+  await assert.rejects(runWebSearch({}, 'q', '', () => { called = true; }), /no web model configured/);
+  assert.equal(called, false);
+  const failing = () => ({ generateContent: async () => { throw new Error('[403] App Check token is invalid'); } });
+  await assert.rejects(runWebSearch({}, 'q', 'm', failing), /App Check/);
+  const offline = () => ({ generateContent: async () => { throw new TypeError('Failed to fetch'); } });
+  await assert.rejects(runWebSearch({}, 'q', 'm', offline), /Failed to fetch/);
+});
+
+test('cloud search: App Check misconfiguration is reported clearly, before any network use', async () => {
+  globalThis.self = globalThis;
+  globalThis.location = { hostname: 'localhost' };
+  await assert.rejects(ensureAppCheck({}, {}), /App Check is not configured/);
+  await assert.rejects(ensureAppCheck({}, { recaptchaEnterpriseSiteKey: 'k' }), /debug provider/);
+  delete globalThis.location;
 });
 
 test('intent parser: valid, fenced and malformed outputs', () => {

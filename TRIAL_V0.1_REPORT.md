@@ -486,3 +486,43 @@ I rebuilt the run's recognition events from `tests/.work/voice/teleprompter.json
 - When the reader skips a paragraph, the first 2 to 3 words of the next one can creep up to 4 words into the skipped paragraph before the reacquire. The test accepts "crossed, barely followed" there, never "followed".
 - Words the recognizer never returns cannot be followed. The highlight then catches up in one move. Recognition delay on this laptop (3 to 10 s) is a speed issue and is out of scope while optimisation is frozen.
 - **Still open: a human-voice run with paragraph 3 actually skipped.** Run `pwsh -NoProfile -File tests\live-voice.ps1` with `SPOKEN=0,1,3,4,5`. Until then, skip and reacquire is verified only with the simulated speaker, the acoustic TTS run and the replays.
+
+## 14. Cloud search readiness audit (Phase 1 completion sprint, WP4; no live or paid calls)
+
+I checked the source and ran mocked tests. No Firebase cloud call was made, and no credentials, billing or App Check settings were touched.
+
+| Requirement | Finding | Evidence |
+|---|---|---|
+| Cloud search off by default | **Yes.** The popup's "Cloud search" box starts unticked in every meeting (`TrialUi.cs`). `IntentPolicy.CloudEnabled` defaults to false and is set from that box at each decision. The bridge reports `cloudEnabled` from the same box. | new test "web search is off by default in the policy" |
+| Only explicitly approved queries go to the cloud | **Yes, with one gap fixed.** The companion calls the cloud only for a decision the helper returned as `allowed` for `WEB_SEARCH`. That decision requires consent, a web request cue, a query grounded in the line, the 8 s cooldown, deduplication and at most 5 per meeting. **Gap:** the bridge accepted `/api/web-result` for any event, so the popup could show a WEB card for a search the policy never approved. **Fixed:** the bridge now records approved web searches with their query. A result is accepted only for an approved event with exactly that query, and once. | 4 new bridge tests: unapproved refused, different query refused, approved accepted once |
+| No raw transcript or file contents uploaded | **Yes.** The cloud prompt is one fixed sentence plus the approved query (at most 80 characters). The companion receives a short line window over loopback, never the transcript. File contents are never read. Classification stays `ONLY_ON_DEVICE`. App Check and reCAPTCHA load lazily, on the first cloud search only. | test "only the short approved query is sent" checks the exact prompt; existing bridge tests |
+| App Check problems reported clearly | **Yes in the companion; now also in the popup.** Missing site key: "App Check is not configured…". Localhost without the debug provider: a message pointing to the debug provider and not to reCAPTCHA. An invalid or unregistered token comes back as an API error. **Fixed:** before, a failure only appeared in the companion tab's log and the popup stayed silent. Now the companion reports it, and the popup shows "Cloud search failed: <reason>". | test "App Check misconfiguration is reported clearly"; bridge test "failed approved search can be reported" |
+| Model and grounding not assumed valid | **Partly.** The model name is a free-text field defaulting to `gemini-3.6-flash`. Nothing checks it, and the code does not claim it exists or supports the `googleSearch` tool: an invalid model or unsupported tool surfaces as "Web search failed". **That default has never been verified against a live API.** | test "missing model, API errors and offline fail as errors" |
+| Source links come from grounding metadata only | **Yes.** Sources come only from `groundingMetadata.groundingChunks[].web.uri`, and only https. Links in the answer text are shown as plain text, never as sources. "Grounded" needs sources and grounding supports; otherwise the card says "NOT verified". | tests "no grounding metadata means no citations…", existing grounding test |
+| Offline, consent refused, service unavailable | **Safe.** Without consent the policy returns `cloud_disabled`: no query is handed out, and the popup suggests ticking the box (rate-limited to one note a minute). Offline or API errors are caught and reported, with no card and no fabricated answer. If the box is unticked before a result arrives, the helper ignores the result. | bridge test "without consent… no query is handed out"; mocked failure tests |
+
+**Changed files:**
+- `src/TrialCore.cs`: approved-web-search check on `/api/web-result`
+- `companion/src/companion.js`: reports failures to the helper
+- `companion/src/web.js`: injectable model factory, for tests only
+- `clcx.ps1`: popup note on failure
+
+**Tests:**
+- `trial-core`: 137 passed, 0 failed, including 7 new cloud checks.
+- companion `npm test`: 26 passed, 0 failed, including 4 new mocked cloud tests.
+- `build.tests`: PASS.
+
+**Manual steps still needed for one real cloud-search test.** Each step is the operator's; none were done here.
+1. **Firebase console, project `intelligent-watchdog` (Spark plan):**
+   - Enable the Firebase AI Logic **Gemini Developer API**, which needs no billing.
+   - Confirm a current model that supports Google Search grounding, and type it into the companion's model field. The default `gemini-3.6-flash` is unverified.
+2. **App Check:**
+   - Create a **reCAPTCHA Enterprise** key for the web app, and put `recaptchaEnterpriseSiteKey` in `companion/firebase-config.local.json` (gitignored).
+   - For localhost, add `"appCheckDebug": true` there. Do **not** add localhost to the reCAPTCHA domains.
+3. Open the companion and pair it. On the first cloud search, the SDK prints a debug token in the companion tab's DevTools console. Register it under App Check > Apps > Manage debug tokens, and keep it private.
+4. Leave App Check enforcement for the AI Logic API in "monitor" until the first call succeeds, then enforce.
+5. **Run the test:**
+   - Start a meeting and tick **Cloud search**.
+   - Say "Can we find the latest IEA electricity forecast?" (synthetic wording, no private data).
+   - Expect a WEB card with a source link, or "Cloud search failed: <reason>" in the popup.
+6. Check the Firebase usage page afterwards. The Spark plan quota applies; Blaze is not needed and was not enabled.

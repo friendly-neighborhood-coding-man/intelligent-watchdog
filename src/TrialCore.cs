@@ -953,6 +953,7 @@ namespace Watchdog
         readonly List<BridgeEvent> events = new List<BridgeEvent>();
         readonly Dictionary<long, BridgeEvent> recent = new Dictionary<long, BridgeEvent>();
         readonly HashSet<long> classified = new HashSet<long>();
+        readonly Dictionary<long, string> approvedWeb = new Dictionary<long, string>();   // event id -> approved web query
         long nextId = 1;
         string token, pairCode;
         int pairFails;
@@ -1013,7 +1014,7 @@ namespace Watchdog
             return e.Id;
         }
 
-        public void ClearQueue() { lock (gate) events.Clear(); }
+        public void ClearQueue() { lock (gate) { events.Clear(); approvedWeb.Clear(); } }
         public BridgeEvent Lookup(long id) { lock (gate) { BridgeEvent e; return recent.TryGetValue(id, out e) ? e : null; } }
 
         // ---- HTTP
@@ -1169,6 +1170,12 @@ namespace Watchdog
             }
             if (r.Path == "/api/web-result")
             {
+                // Only a result for a web search the policy approved, with the approved query, and only once.
+                long wid = body.TryGetProperty("eventId", out var we) && we.ValueKind == JsonValueKind.Number ? we.GetInt64() : 0;
+                string approved;
+                lock (gate) { if (!approvedWeb.TryGetValue(wid, out approved)) approved = null; else approvedWeb.Remove(wid); }
+                if (approved == null) { Log("  web result refused: event " + wid + " was not an approved web search"); return Err(409, "not an approved web search"); }
+                if (Str(body, "query", 80) != approved) { Log("  web result refused: query differs from the approved one"); return Err(409, "query differs from the approved one"); }
                 if (OnWebResult != null) OnWebResult(body);
                 return Json(200, new { ok = true });
             }
@@ -1243,6 +1250,9 @@ namespace Watchdog
             long ms = body.TryGetProperty("latencyMs", out var lm) && lm.ValueKind == JsonValueKind.Number ? lm.GetInt64() : -1;
             Decision d = OnClassification != null ? OnClassification(intent, e) : new Decision { Reason = "no handler" };
             Log("  companion event " + id + " [" + source + ", " + ms + " ms]: " + intent.Action + (LogPrivateText ? " '" + intent.Query + "'" : " (query " + TextNorm.Content(intent.Query).Count + " words)") + " -> " + d);
+            // Remember which events the policy approved for a cloud web search, and with which query: only those may
+            // come back as a web result (see /api/web-result).
+            if (d.Allowed && d.Action == Actions.Web) lock (gate) approvedWeb[id] = d.Query;
             return Json(200, new { allowed = d.Allowed, action = d.Action, query = d.Allowed ? d.Query : "", reason = d.Reason });
         }
 

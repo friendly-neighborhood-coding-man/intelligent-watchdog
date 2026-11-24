@@ -287,6 +287,14 @@ public class ClcxHelper : NativeWindow, IDisposable
     {
         var m = meeting;
         if (m == null || !m.CloudOn) return;
+        System.Text.Json.JsonElement err;
+        if (b.TryGetProperty("error", out err) && err.ValueKind == System.Text.Json.JsonValueKind.String)
+        {
+            string why = Watchdog.TextNorm.Clean(err.GetString(), 120);
+            Log("  web search failed in the companion: " + why);
+            uiCtx.Post(_ => m.ShowNote("Cloud search failed: " + why), null);
+            return;
+        }
         Func<string, int, string> str = (k, n) => { System.Text.Json.JsonElement v; return b.TryGetProperty(k, out v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? Watchdog.TextNorm.Clean(v.GetString(), n) : ""; };
         string title = "", url = ""; int count = 0;
         System.Text.Json.JsonElement src;

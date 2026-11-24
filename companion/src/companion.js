@@ -242,7 +242,11 @@ async function webSearch(eventId, query) {
     const r = await runWebSearch(state.ai, query, $('webmodel').value.trim());
     renderWeb($('web'), r);
     await api('/api/web-result', { eventId, query, answer: r.answer.slice(0, 600), grounded: r.grounded, sources: r.sources.slice(0, 5) });
-  } catch (e) { log('Web search failed: ' + e.message, 'bad'); }
+  } catch (e) {
+    log('Web search failed: ' + e.message, 'bad');
+    // Tell the helper, so the popup says the search failed instead of showing nothing. No answer, no sources.
+    try { await api('/api/web-result', { eventId, query, error: String(e.message || e).slice(0, 160) }); } catch {}
+  }
 }
 
 window.addEventListener('DOMContentLoaded', async () => {

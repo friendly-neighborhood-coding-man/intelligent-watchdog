@@ -37,9 +37,11 @@ export function extractGrounding(response) {
   };
 }
 
-export async function runWebSearch(ai, query, modelName) {
+// getModel is injectable for tests (default: the Firebase AI Logic SDK). The model name is whatever the user typed:
+// nothing here assumes it exists or supports Google Search grounding; an API error surfaces as a failed search.
+export async function runWebSearch(ai, query, modelName, getModel = getGenerativeModel) {
   if (!modelName) throw new Error('no web model configured');
-  const model = getGenerativeModel(ai, {
+  const model = getModel(ai, {
     mode: InferenceMode.ONLY_IN_CLOUD,
     inCloudParams: { model: modelName, tools: [{ googleSearch: {} }] },
   });
