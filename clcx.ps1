@@ -252,12 +252,17 @@ public class ClcxHelper : NativeWindow, IDisposable
     public Watchdog.GoogleAuth GAuth;
     public Watchdog.DriveIndex Drive;
     public Watchdog.WorkspaceReader Workspace;
+    public bool GoogleIsMock;
 
     public void StartDrive(string configPath, string dataDir)
     {
         string err;
         GConfig = Watchdog.GoogleConfig.Load(configPath, out err);
         if (GConfig == null) { Log("google: Drive is on in trial.json but " + err + "; Drive stays off"); return; }
+        // A config whose endpoints are on this PC is the synthetic demo server (demo\mock-google.ps1): label everything
+        // MOCK and keep its token and picked files apart from a real account's.
+        try { GoogleIsMock = new Uri(GConfig.TokenEndpoint).IsLoopback; } catch { GoogleIsMock = false; }
+        if (GoogleIsMock) { dataDir = Path.Combine(dataDir, "mock-google"); Log("google: MOCK Google test server configured (synthetic demo data, nothing real)"); }
         GAuth = new Watchdog.GoogleAuth(GConfig, new Watchdog.TokenStore(Path.Combine(dataDir, "google-token.bin"))) { Log = Log };
         Drive = new Watchdog.DriveIndex(Path.Combine(dataDir, "trial", "drive-picked.json"), GAuth, GConfig.DriveBase) { Log = Log };
         Workspace = new Watchdog.WorkspaceReader(GConfig, GAuth, Drive) { Log = Log };
@@ -308,7 +313,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         if (p == null) { Notify("That Drive file is no longer in your picked files."); return; }
         bool sheet = p.MimeType == Watchdog.WorkspaceReader.SheetMime;
         string kind = p.MimeType == Watchdog.WorkspaceReader.DocMime ? "Google Docs" : sheet ? "Google Sheets" : "Google Slides";
-        var viewer = new Watchdog.WorkspaceViewer(p.Name ?? f.Name, kind + " (live from your Google account)", sheet ? (Func<string, Task<Watchdog.WorkspaceContent>>)(r => Workspace.ReadRangeAsync(p.Id, r)) : null);
+        var viewer = new Watchdog.WorkspaceViewer(p.Name ?? f.Name, GoogleIsMock ? "MOCK " + kind + " (synthetic data from the local test server, not Google)" : kind + " (live from your Google account)", sheet ? (Func<string, Task<Watchdog.WorkspaceContent>>)(r => Workspace.ReadRangeAsync(p.Id, r)) : null);
         viewer.Show();
         Task.Run(async () =>
         {
@@ -337,7 +342,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         string cs = Watchdog.ExternalActivity.Describe("cloud-search", out a1, TimeSpan.FromSeconds(90));
         l.Add(new Watchdog.PrivacyLine { Item = "Cloud search (Gemini)", Configured = m != null && m.CloudOn ? "ALLOWED this meeting (short query only)" : "off", Observed = cs, Active = a1 });
         bool gConn = GAuth != null && GAuth.Connected;
-        l.Add(new Watchdog.PrivacyLine { Item = "Google account", Configured = GConfig == null ? "Drive feature off" : gConn ? "connected (drive.file: picked files only)" : "not connected", Observed = gConn ? "token stored, encrypted" : "no token" });
+        l.Add(new Watchdog.PrivacyLine { Item = "Google account" + (GoogleIsMock ? " (MOCK)" : ""), Configured = GConfig == null ? "Drive feature off" : gConn ? "connected (drive.file: picked files only)" : "not connected", Observed = gConn ? "token stored, encrypted" : "no token" });
         l.Add(new Watchdog.PrivacyLine { Item = "Picked Drive files", Configured = Drive == null ? "-" : Drive.Count + " file(s)", Observed = Drive == null ? "-" : "names and dates only; text read only when you click read" });
         bool a2, a3;
         string ga = Watchdog.ExternalActivity.Describe("google-api", out a2), gs = Watchdog.ExternalActivity.Describe("google-signin", out a3);
@@ -960,6 +965,7 @@ public class MeetingAssist
         tpanel.TeleprompterRequested += host.OpenTeleprompter;
         tpanel.PrivacyRequested += host.ShowPrivacy;
         tpanel.ReadRequested += host.ReadWorkspace;
+        tpanel.DriveLabel = host.GoogleIsMock ? "Google Drive (MOCK test server)" : "Google Drive";
         tpanel.CloudToggled += on => host.Log("  cloud web search " + (on ? "enabled" : "disabled") + " for this meeting");
         tpanel.FindRequested += q =>
         {
@@ -969,7 +975,7 @@ public class MeetingAssist
             var hits = host.Files != null ? host.Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
             ShowFiles(d.Query, hits, "manual");
         };
-        tpanel.CanOpen = p => host.Files != null && ((host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p)) || (host.Files.External(p) != null && Watchdog.FileOpenPolicy.IsSafeLink(p)));
+        tpanel.CanOpen = p => host.Files != null && ((host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p)) || (host.Files.External(p) != null && Watchdog.FileOpenPolicy.IsSafeLink(p) && !host.GoogleIsMock));
         tpanel.Show();
         ClassifierChanged();
         if (host.Bridge != null && !host.OnDeviceReady) ShowPairCode();
@@ -1586,7 +1592,7 @@ if ($Trial) {
     $folders = [string[]]@($Trial.indexFolders | Where-Object { $_ })
     $h.StartTrial($folders, (Join-Path $dataDir 'trial\file-index.json'), $port, (Join-Path $PSScriptRoot 'companion'))
     # Google Drive milestone 1: off unless "googleDrive": true. Settings in the gitignored google-oauth.local.json.
-    if ($Trial.googleDrive) { $h.StartDrive((Join-Path $PSScriptRoot 'google-oauth.local.json'), $dataDir) }
+    if ($Trial.googleDrive) { $h.StartDrive($(if ($Trial.googleConfig) { [string]$Trial.googleConfig } else { Join-Path $PSScriptRoot 'google-oauth.local.json' }), $dataDir) }
 }
 
 if (-not $h.Register()) {

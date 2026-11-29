@@ -15,7 +15,8 @@ namespace Watchdog
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
 
         public event Action StopRequested, CompanionRequested, TeleprompterRequested, PrivacyRequested;
-        public event Action<IndexedFile> ReadRequested;   // a picked Google Doc, Sheet or Slides: read-only view
+        public event Action<IndexedFile> ReadRequested;
+        public string DriveLabel = "Google Drive";   // a picked Google Doc, Sheet or Slides: read-only view
         public event Action<bool> CloudToggled;
         public event Action<string> FindRequested;
         public Func<string, bool> CanOpen = p => false;   // only files the index knows and that still exist
@@ -131,7 +132,7 @@ namespace Watchdog
             var link = new LinkLabel { Text = Trunc(best.Name, 46), AutoSize = true, Location = new Point(4, 17), Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             link.LinkClicked += (s, e) => Open(best.Path, false);
             bool drive = best.Source == "drive";   // a picked Google Drive file: opens its Google link in the browser, no folder
-            var path = new Label { Text = (drive ? "Google Drive" : Trunc(Path.GetDirectoryName(best.Path), 60)) + "   " + best.Modified.ToString("ddd MMM d"), AutoSize = true, ForeColor = Color.Gray, Font = new Font("Segoe UI", 7.5f), Location = new Point(4, 37) };
+            var path = new Label { Text = (drive ? DriveLabel : Trunc(Path.GetDirectoryName(best.Path), 60)) + "   " + best.Modified.ToString("ddd MMM d"), AutoSize = true, ForeColor = Color.Gray, Font = new Font("Segoe UI", 7.5f), Location = new Point(4, 37) };
             var folder = new LinkLabel { Text = "folder", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             folder.Location = new Point(p.Width - 46, 19);
             folder.LinkClicked += (s, e) => Open(best.Path, true);

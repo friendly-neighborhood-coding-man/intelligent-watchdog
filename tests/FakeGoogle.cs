@@ -33,15 +33,18 @@ public class FakeGoogle : IDisposable
     public int TokenCalls, Grants;
     public readonly ConcurrentDictionary<string, bool> Issued = new ConcurrentDictionary<string, bool>();
 
-    public FakeGoogle()
+    public FakeGoogle() : this(0) { }
+    public FakeGoogle(int port)
     {
-        listener = new TcpListener(IPAddress.Loopback, 0);
+        listener = new TcpListener(IPAddress.Loopback, port);
         listener.Start();
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         Task.Run(Loop);
     }
 
     // What the helper calls instead of opening a real browser.
+    // An ordinary HTTP client that follows the consent URL like a browser would (used against the demo server).
+    public static Action<string> HttpBrowser { get { return url => Task.Run(async () => { try { using (var h = new HttpClient()) await h.GetAsync(url); } catch { } }); } }
     public Action<string> Browser { get { return url => { LastAuthUrl = url; Task.Run(() => FollowConsent(url)); }; } }
 
     static Dictionary<string, string> Query(string s)
@@ -102,14 +105,25 @@ public class FakeGoogle : IDisposable
             var auth = Regex.Match(head, @"Authorization: Bearer (\S+)", RegexOptions.IgnoreCase);
             Requests.Enqueue(method + " " + target + " | " + body + (auth.Success ? " | bearer " + auth.Groups[1].Value : ""));
             var r = Route(method, target, body, auth.Success ? auth.Groups[1].Value : null);
+            string extra = "";
+            if (r.Item1 == 302) { extra = "Location: " + r.Item2.Substring(9) + "\r\n"; r = Tuple.Create(302, ""); }
             var bytes = Encoding.UTF8.GetBytes(r.Item2);
-            var h = Encoding.ASCII.GetBytes("HTTP/1.1 " + r.Item1 + " X\r\nContent-Type: application/json\r\nContent-Length: " + bytes.Length + "\r\nConnection: close\r\n\r\n");
+            var h = Encoding.ASCII.GetBytes("HTTP/1.1 " + r.Item1 + " X\r\nContent-Type: application/json\r\n" + extra + "Content-Length: " + bytes.Length + "\r\nConnection: close\r\n\r\n");
             await s.WriteAsync(h, 0, h.Length); await s.WriteAsync(bytes, 0, bytes.Length);
         }
     }
 
     Tuple<int, string> Route(string method, string target, string body, string bearer)
     {
+        // A real browser (demo): the consent + Picker page is replaced by an immediate redirect back to the app.
+        if (method == "GET" && target.StartsWith("/auth?"))
+        {
+            var q = Query(target.Substring(5));
+            LastAuthUrl = Base + target;
+            ExpectedChallenge = q.ContainsKey("code_challenge") ? q["code_challenge"] : null;
+            string loc = q["redirect_uri"] + "/?" + (string.IsNullOrEmpty(PickedIds) ? "" : "picked_file_ids=" + Uri.EscapeDataString(PickedIds) + "&") + "code=good-code&scope=" + Uri.EscapeDataString(GrantedScope) + "&state=" + Uri.EscapeDataString(q["state"]);
+            return Tuple.Create(302, "REDIRECT " + loc);
+        }
         if (method == "POST" && target == "/token")
         {
             Interlocked.Increment(ref TokenCalls);
