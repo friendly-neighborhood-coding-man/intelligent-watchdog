@@ -6,4 +6,6 @@ public static class TestSink {
     public static Func<Watchdog.Intent, Watchdog.BridgeEvent, Watchdog.Decision> Classifier(Watchdog.IntentPolicy p) {
         return (i, e) => { Intents.Enqueue(i); return p.Evaluate(i, e.Text, DateTime.Now); };
     }
+    public class Flag { public volatile bool Value; public Func<bool> Get; }
+    public static Flag Switch(bool v) { var f = new Flag { Value = v }; f.Get = () => f.Value; return f; }
 }

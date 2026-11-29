@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "esbuild src/companion.js src/teleprompter.js --bundle --format=esm --target=chrome130 --outdir=dist --legal-comments=linked",
-    "test": "node --test test/companion.tests.mjs test/preflight.tests.mjs"
+    "test": "node --test test/companion.tests.mjs test/preflight.tests.mjs test/netguard.tests.mjs"
   },
   "dependencies": {
     "double-metaphone": "^2.0.1",

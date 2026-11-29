@@ -102,6 +102,55 @@ namespace Watchdog
         public void Delete() { try { if (Exists) File.Delete(Path); } catch { } }
     }
 
+    // Every Google API call (not the OAuth token endpoints) goes through this handler. drive.file would let the app
+    // write to picked files at the API level; Watchdog is read-only, so only these GETs may leave the machine:
+    // Drive metadata (files.get with a field mask, about.get), Docs documents.get, Sheets spreadsheets.get /
+    // values.get, Slides presentations.get. No content download (alt=media, export), no listing, no writes.
+    public class GoogleApiGate : DelegatingHandler
+    {
+        static readonly Regex Id = new Regex(@"^[A-Za-z0-9_-]{10,200}$");
+        static readonly Tuple<Regex, string[]>[] Allowed =
+        {
+            Tuple.Create(new Regex(@"/drive/v3/files/(?<id>[^/]+)$"), new[] { "fields", "supportsAllDrives" }),
+            Tuple.Create(new Regex(@"/drive/v3/about$"), new[] { "fields" }),
+            Tuple.Create(new Regex(@"/v1/documents/(?<id>[^/:]+)$"), new[] { "fields", "includeTabsContent" }),
+            Tuple.Create(new Regex(@"/v4/spreadsheets/(?<id>[^/:]+)$"), new[] { "fields", "includeGridData" }),
+            Tuple.Create(new Regex(@"/v4/spreadsheets/(?<id>[^/:]+)/values/[^/:]+$"), new[] { "majorDimension", "valueRenderOption", "fields" }),
+            Tuple.Create(new Regex(@"/v1/presentations/(?<id>[^/:]+)$"), new[] { "fields" }),
+        };
+
+        public GoogleApiGate(HttpMessageHandler inner) : base(inner) { }
+        public static HttpClient CreateClient() { return new HttpClient(new GoogleApiGate(new HttpClientHandler())) { Timeout = TimeSpan.FromSeconds(20) }; }
+
+        public static string Check(HttpRequestMessage req)
+        {
+            if (req.Method != HttpMethod.Get) return "method " + req.Method;
+            var u = req.RequestUri;
+            if (u == null || !u.IsAbsoluteUri) return "relative URL";
+            bool local = u.IsLoopback;   // the test fake
+            if (!local && (u.Scheme != Uri.UriSchemeHttps || !u.Host.EndsWith(".googleapis.com", StringComparison.OrdinalIgnoreCase))) return "host " + u.Host;
+            string path = Uri.UnescapeDataString(u.AbsolutePath);
+            var keys = (u.Query ?? "").TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(kv => Uri.UnescapeDataString(kv.Split('=')[0])).ToList();
+            if (keys.Contains("alt") || keys.Contains("q")) return "content download or search";
+            foreach (var a in Allowed)
+            {
+                var m = a.Item1.Match(path);
+                if (!m.Success) continue;
+                if (m.Groups["id"].Success && !Id.IsMatch(m.Groups["id"].Value)) return "bad id";
+                var extra = keys.Where(k => !a.Item2.Contains(k)).ToList();
+                return extra.Count == 0 ? null : "query " + string.Join(",", extra);
+            }
+            return "path not allowed";
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            string why = Check(request);
+            if (why != null) throw new InvalidOperationException("Google API call blocked by the read-only allowlist (" + why + ")");
+            return base.SendAsync(request, ct);
+        }
+    }
+
     public class GoogleAuthException : Exception { public readonly bool NeedsReconnect; public GoogleAuthException(string m, bool reconnect = false) : base(m) { NeedsReconnect = reconnect; } }
 
     // Desktop OAuth: authorization code + PKCE (S256) with a loopback redirect to 127.0.0.1 (Google's recommended
@@ -142,13 +191,24 @@ namespace Watchdog
             return cfg.AuthEndpoint + "?" + string.Join("&", q.Select(kv => kv.Key + "=" + Uri.EscapeDataString(kv.Value)));
         }
 
-        public class PickResult { public List<string> FileIds = new List<string>(); public int Malformed; }
+        public class PickResult { public List<string> FileIds = new List<string>(); public int Malformed; public bool AccountChanged; }
+        int inFlight;
+        readonly HttpClient api = GoogleApiGate.CreateClient();
+        public string AccountMarkerPath;   // google-account.json next to the token: a salted hash of the Drive user's permissionId
 
         // Opens Google's consent + Picker page in the user's browser (openBrowser), waits for the one redirect on a
         // random loopback port, checks state, takes picked_file_ids, exchanges the code with the PKCE verifier and
         // stores the refresh token. Every run picks more files ("Choose Google Drive files..."); each run returns
         // a new refresh token for the same drive.file grant, which replaces the stored one.
         public async Task<PickResult> ConnectAsync(Action<string> openBrowser, TimeSpan timeout, CancellationToken ct = default(CancellationToken))
+        {
+            // One sign-in at a time: two open flows could store tokens of two different accounts in either order.
+            if (Interlocked.CompareExchange(ref inFlight, 1, 0) != 0) throw new GoogleAuthException("a Google sign-in is already in progress; finish or close it first");
+            try { return await ConnectOnce(openBrowser, timeout, ct); }
+            finally { Interlocked.Exchange(ref inFlight, 0); }
+        }
+
+        async Task<PickResult> ConnectOnce(Action<string> openBrowser, TimeSpan timeout, CancellationToken ct)
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
@@ -184,6 +244,7 @@ namespace Watchdog
                                 if (DriveIndex.IdPattern.IsMatch(id)) res.FileIds.Add(id); else res.Malformed++;
                             await Reply(c, res.FileIds.Count > 0 ? "Done: " + res.FileIds.Count + " file(s) shared with Meeting Supporter (names and dates only). You can close this tab." : "Connected, but no files were picked. You can close this tab.");
                             await ExchangeCode(code, verifier, redirect);
+                            res.AccountChanged = await BindAccount();
                             if (res.Malformed > 0) Log("google: ignored " + res.Malformed + " malformed picked file id(s)");
                             return res;
                         }
@@ -280,6 +341,32 @@ namespace Watchdog
             return access;
         }
 
+        // Which Google account this token belongs to (Drive about.get user.permissionId, allowed with drive.file).
+        // Stored only as a salted SHA-256 so the marker file names no account. Returns true when it differs from the
+        // account of the previous sign-in, or cannot be established while a previous one is known: the caller then
+        // drops that account's picked files.
+        async Task<bool> BindAccount()
+        {
+            string path = AccountMarkerPath ?? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(store.Path) ?? ".", "google-account.json");
+            string previous = null, salt = null;
+            try { if (File.Exists(path)) { using (var d = JsonDocument.Parse(File.ReadAllText(path))) { previous = d.RootElement.GetProperty("account").GetString(); salt = d.RootElement.GetProperty("salt").GetString(); } } } catch { }
+            string pid = null;
+            try
+            {
+                var req = new HttpRequestMessage(HttpMethod.Get, cfg.DriveBase.TrimEnd('/') + "/about?fields=" + Uri.EscapeDataString("user(permissionId)"));
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", await AccessTokenAsync());
+                var r = await api.SendAsync(req);
+                if (r.IsSuccessStatusCode) using (var d = JsonDocument.Parse(await r.Content.ReadAsStringAsync())) pid = d.RootElement.GetProperty("user").GetProperty("permissionId").GetString();
+            }
+            catch (Exception ex) { Log("google: could not identify the account (" + ex.GetType().Name + ")"); }
+            if (salt == null) { var b = new byte[16]; RandomNumberGenerator.Fill(b); salt = Convert.ToHexString(b); }
+            string now = pid == null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(salt + "|" + pid)));
+            bool changed = previous != null && now != previous;
+            try { Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)); File.WriteAllText(path, JsonSerializer.Serialize(new { account = now, salt })); } catch { }
+            if (changed) Log("google: a different Google account signed in; the previous account's picked files are removed");
+            return changed;
+        }
+
         public void ForgetAccessToken() { lock (gate) { accessToken = null; accessExpires = DateTime.MinValue; } }
 
         async Task RevokeQuiet(string token)
@@ -294,6 +381,7 @@ namespace Watchdog
             try { refresh = store.Load(); } catch { }
             if (refresh != null) await RevokeQuiet(refresh);
             store.Delete();
+            try { File.Delete(AccountMarkerPath ?? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(store.Path) ?? ".", "google-account.json")); } catch { }
             ForgetAccessToken();
             Log("google: Drive disconnected (token revoked and deleted)");
         }
@@ -328,7 +416,7 @@ namespace Watchdog
         public DriveIndex(string storePath, GoogleAuth auth, string driveBase, HttpClient http = null)
         {
             this.storePath = storePath; this.auth = auth; this.driveBase = driveBase.EndsWith("/") ? driveBase : driveBase + "/";
-            this.http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            this.http = http ?? GoogleApiGate.CreateClient();
             Load();
         }
 
@@ -371,7 +459,9 @@ namespace Watchdog
                 HttpResponseMessage r = null;
                 for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    string token = await auth.AccessTokenAsync();
+                    string token;
+                    try { token = await auth.AccessTokenAsync(); }
+                    catch (GoogleAuthException ex) when (ex.NeedsReconnect) { Clear(); throw; }   // no access any more: drop this account's picks and cards
                     var req = new HttpRequestMessage(HttpMethod.Get, driveBase + "files/" + Uri.EscapeDataString(id) + "?fields=id,name,mimeType,modifiedTime,webViewLink,trashed&supportsAllDrives=true");
                     req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
                     try { r = await http.SendAsync(req, ct); }
@@ -387,7 +477,7 @@ namespace Watchdog
                 bool folder = j.TryGetProperty("mimeType", out var fm) && fm.ValueKind == JsonValueKind.String && fm.GetString() == "application/vnd.google-apps.folder";
                 if (trashed || folder) { lock (gate) picked.Remove(id); dropped++; continue; }   // files only
                 string link = j.TryGetProperty("webViewLink", out var lv) && lv.ValueKind == JsonValueKind.String ? lv.GetString() : null;
-                if (link == null || !link.StartsWith("https://")) { LastError = "Drive returned no https link for a picked file"; continue; }
+                if (link == null || !FileOpenPolicy.IsSafeLink(link)) { LastError = "Drive returned no Google link for a picked file"; lock (gate) { if (picked.TryGetValue(id, out var bad)) bad.WebViewLink = null; } continue; }
                 lock (gate)
                 {
                     PickedFile p;

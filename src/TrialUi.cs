@@ -181,6 +181,10 @@ namespace Watchdog
             if (!CanOpen(path)) { AddHint("That file moved or is gone. Try Find again."); return; }
             try
             {
+                bool link = path.StartsWith("https://");
+                if (link && (folder || !FileOpenPolicy.IsSafeLink(path))) { AddHint("Only Google Drive links open from cards."); return; }
+                // Programs, scripts, installers and shortcuts are never run from a card: show them in their folder instead.
+                if (!link && !folder && !FileOpenPolicy.IsSafeToShellOpen(path)) { AddHint("Not opened: " + Path.GetFileName(path) + " is a program or shortcut. Showing it in its folder."); folder = true; }
                 if (folder) Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true });
                 else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             }

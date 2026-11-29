@@ -112,6 +112,31 @@ namespace Watchdog
         internal string typeTok;
     }
 
+    // What a file card may open. Cards shell-open documents only: never programs, scripts, installers or shortcuts
+    // (a .lnk or .url can point anywhere), and Drive links only on Google's own https hosts.
+    public static class FileOpenPolicy
+    {
+        static readonly HashSet<string> Unsafe = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".exe",".com",".bat",".cmd",".ps1",".psm1",".psd1",".vbs",".vbe",".js",".jse",".wsf",".wsh",".msi",".msp",".mst",".scr",".pif",
+            ".lnk",".url",".hta",".cpl",".reg",".jar",".appref-ms",".application",".gadget",".msc",".library-ms",".settingcontent-ms",".search-ms",
+            ".scf",".inf",".dll",".sys",".appx",".msix",".appxbundle",".msixbundle",".vb",".py",".pyw",".sh",".iso",".img",".vhd",".vhdx",".xll",".chm",".diagcab"
+        };
+        public static bool IsSafeToShellOpen(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string ext = Path.GetExtension(path);
+            return !string.IsNullOrEmpty(ext) && !Unsafe.Contains(ext);
+        }
+        static readonly string[] GoogleHosts = { "docs.google.com", "drive.google.com" };
+        public static bool IsSafeLink(string url)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            return u.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(u.UserInfo) && u.IsDefaultPort && GoogleHosts.Contains(u.Host.ToLowerInvariant());
+        }
+    }
+
     public class FileHit
     {
         public IndexedFile File;
@@ -279,7 +304,8 @@ namespace Watchdog
         {
             if (!InScope(path) || Skip(path, false)) return;
             FileInfo fi;
-            try { fi = new FileInfo(path); if (!fi.Exists) return; if ((fi.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) return; } catch { return; }
+            try { fi = new FileInfo(path); if (!fi.Exists) return; if ((fi.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint)) != 0) return; } catch { return; }
+            if (ThroughReparsePoint(fi.DirectoryName)) return;   // a junction or symlinked folder inside a watched folder leads outside it
             bool changed = false;
             lock (gate)
             {
@@ -364,8 +390,23 @@ namespace Watchdog
             if (changed) Touch();
         }
 
+        // True when any folder between a watched root and this folder is a junction or symbolic link.
+        bool ThroughReparsePoint(string dir)
+        {
+            try
+            {
+                var root = Roots.FirstOrDefault(r => IsUnder(dir, r) || string.Equals(dir.TrimEnd('\\'), r, StringComparison.OrdinalIgnoreCase));
+                if (root == null) return true;
+                for (var d = new DirectoryInfo(dir); d != null && d.FullName.TrimEnd('\\').Length > root.Length; d = d.Parent)
+                    if ((d.Attributes & FileAttributes.ReparsePoint) != 0) return true;
+                return false;
+            }
+            catch { return true; }
+        }
+
         void ScanDir(string dir)
         {
+            if (ThroughReparsePoint(dir)) return;
             foreach (var fi in Enumerate(dir)) Upsert(fi.FullName);
         }
 
@@ -971,7 +1012,11 @@ namespace Watchdog
         readonly Dictionary<long, string> approvedWeb = new Dictionary<long, string>();   // event id -> approved web query
         long nextId = 1;
         string token, pairCode;
-        int pairFails;
+        int pairFails, pairLockouts;
+        DateTime pairLockedUntil = DateTime.MinValue;
+        readonly HashSet<long> webBegun = new HashSet<long>();
+        // A new meeting is a fresh, user-initiated start: clear the pairing lockout.
+        public void ResetPairingLockout() { lock (gate) { pairFails = 0; pairLockouts = 0; pairLockedUntil = DateTime.MinValue; } }
         public DateTime LastSeen = DateTime.MinValue;
         public string ClassifierState = "companion_offline";
         SemaphoreSlim signal = new SemaphoreSlim(0);
@@ -1029,7 +1074,7 @@ namespace Watchdog
             return e.Id;
         }
 
-        public void ClearQueue() { lock (gate) { events.Clear(); approvedWeb.Clear(); } }
+        public void ClearQueue() { lock (gate) { events.Clear(); approvedWeb.Clear(); webBegun.Clear(); } }
         public BridgeEvent Lookup(long id) { lock (gate) { BridgeEvent e; return recent.TryGetValue(id, out e) ? e : null; } }
 
         // ---- HTTP
@@ -1183,6 +1228,22 @@ namespace Watchdog
                 if (OnStatus != null) OnStatus(st, det, ms);
                 return Json(200, new { ok = true });
             }
+            if (r.Path == "/api/web-begin")
+            {
+                // Called by the companion right before an approved query leaves the machine. Consent is checked NOW
+                // (the user may have unticked Cloud search since the approval), the query must be the approved one,
+                // and each approval starts at most one send.
+                long bid = body.TryGetProperty("eventId", out var be) && be.ValueKind == JsonValueKind.Number ? be.GetInt64() : 0;
+                string approvedQ;
+                lock (gate)
+                {
+                    if (!approvedWeb.TryGetValue(bid, out approvedQ)) return Err(409, "not an approved web search");
+                    if (Str(body, "query", 80) != approvedQ) return Err(409, "query differs from the approved one");
+                    if (!CloudEnabled()) { approvedWeb.Remove(bid); Log("  web search held back: cloud consent withdrawn before sending"); return Err(409, "cloud consent withdrawn"); }
+                    if (!webBegun.Add(bid)) return Err(409, "already started");
+                }
+                return Json(200, new { ok = true });
+            }
             if (r.Path == "/api/web-result")
             {
                 // Only a result for a web search the policy approved, with the approved query, and only once.
@@ -1211,9 +1272,18 @@ namespace Watchdog
             lock (gate)
             {
                 var a = Encoding.ASCII.GetBytes(code); var b = Encoding.ASCII.GetBytes(pairCode);
+                // Brute force (a local process can send any Origin): every 5 wrong codes lock pairing out for 30 s,
+                // doubling each time (max 15 min), and issue a new code. During a lockout even the right code is refused.
+                if (DateTime.UtcNow < pairLockedUntil) return Err(429, "too many wrong codes; wait or start a new meeting");
                 if (a.Length != b.Length || !CryptographicOperations.FixedTimeEquals(a, b))
                 {
-                    if (++pairFails >= 5) { Log("companion: 5 wrong pairing codes, issuing a new code"); pairCode = RandomNumberGenerator.GetInt32(0, 1000000).ToString("000000"); pairFails = 0; }
+                    if (++pairFails >= 5)
+                    {
+                        pairLockouts++;
+                        pairLockedUntil = DateTime.UtcNow.AddSeconds(Math.Min(900, 30 * Math.Pow(2, pairLockouts - 1)));
+                        Log("companion: 5 wrong pairing codes, pairing locked for " + (int)(pairLockedUntil - DateTime.UtcNow).TotalSeconds + " s and a new code issued");
+                        pairCode = RandomNumberGenerator.GetInt32(0, 1000000).ToString("000000"); pairFails = 0;
+                    }
                     return Err(401, "wrong code");
                 }
                 var tb = new byte[32]; RandomNumberGenerator.Fill(tb);

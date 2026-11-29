@@ -122,6 +122,7 @@ public class ClcxHelper : NativeWindow, IDisposable
     public void StartTrial(string[] roots, string indexPath, int port, string companionDir)
     {
         Trial = true;
+        PurgeStaleMeetingAudio();
         uiCtx = SynchronizationContext.Current;
         menu.Items[0].Text = "Start/stop Meeting Supporter (trial)";
         menu.Items.Insert(1, new ToolStripMenuItem("Open Meeting Supporter companion", null, (s, e) => OpenCompanion()));
@@ -149,6 +150,21 @@ public class ClcxHelper : NativeWindow, IDisposable
         };
         stateTimer.Start();
         WriteState();
+    }
+
+    // Temporary audio chunks of a meeting that ended in a crash or power loss are deleted at the next start (trial
+    // mode only; no meeting is running yet). Transcripts live elsewhere and are never touched.
+    void PurgeStaleMeetingAudio()
+    {
+        try
+        {
+            string root = Path.Combine(Path.GetDirectoryName(WorkDir), "meetings");
+            if (!Directory.Exists(root)) return;
+            int n = 0;
+            foreach (var d in Directory.GetDirectories(root)) { try { Directory.Delete(d, true); n++; } catch {} }
+            if (n > 0) Log("trial: removed " + n + " leftover temporary audio folder(s) from an earlier crash");
+        }
+        catch {}
     }
 
     // Small machine-readable state for tests and diagnostics. Written every 2 s and on every change.
@@ -271,6 +287,7 @@ public class ClcxHelper : NativeWindow, IDisposable
             try
             {
                 var picked = await GAuth.ConnectAsync(url => { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception ex) { Log("google: could not open the browser: " + ex.Message); } }, TimeSpan.FromMinutes(10));
+                if (picked.AccountChanged) Drive.Clear();   // another Google account: the old account's picks must not linger
                 int added = Drive.AddPickedIds(picked.FileIds);
                 Log("google: " + picked.FileIds.Count + " file(s) picked, " + added + " new");
                 uiCtx.Post(_ => Notify(picked.FileIds.Count > 0 ? "Google Drive: " + added + " new file(s) added. Choose Google Drive files... again to add more." : "Google Drive connected, but no files were picked."), null);
@@ -424,6 +441,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         {
             Policy.Reset();
             Implicit.Reset();
+            if (Bridge != null) Bridge.ResetPairingLockout();
             RefreshDrive();   // picked Drive files: current names, trashed or unshared ones drop out
             if (Bridge != null) Bridge.ClearQueue();
             meeting = new MeetingAssist(this);
@@ -888,7 +906,7 @@ public class MeetingAssist
             var hits = host.Files != null ? host.Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
             ShowFiles(d.Query, hits, "manual");
         };
-        tpanel.CanOpen = p => host.Files != null && ((host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p)) || (host.Files.External(p) != null && p.StartsWith("https://")));
+        tpanel.CanOpen = p => host.Files != null && ((host.Files.ByPath(p) != null && File.Exists(p) && host.Files.InScope(p)) || (host.Files.External(p) != null && Watchdog.FileOpenPolicy.IsSafeLink(p)));
         tpanel.Show();
         ClassifierChanged();
         if (host.Bridge != null && !host.OnDeviceReady) ShowPairCode();
@@ -1315,6 +1333,8 @@ public class MeetingAssist
         try { if (them != null) { them.Stop(); me.Stop(); } work.CompleteAdding(); } catch {}
         try { if (panel != null) panel.Close(); } catch {}
         try { if (tpanel != null) { tpanel.Close(); tw.Finish(DateTime.Now); } } catch {}
+        // Trial: the helper is exiting mid-meeting; the transcript is kept, the temporary audio chunks are not.
+        if (host.Trial) try { if (dir != null) Directory.Delete(dir, true); } catch {}
     }
 
     void WriteNotes()

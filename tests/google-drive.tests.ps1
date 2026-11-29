@@ -84,7 +84,7 @@ $n = $drive.RefreshAsync([Threading.CancellationToken]::None).GetAwaiter().GetRe
 Assert-That ($n -eq 2 -and $drive.Count -eq 2) 'refresh: picked files read; trashed, folder and no-longer-accessible (404) ones drop out' "ok=$n count=$($drive.Count)"
 $reqs = @($fake.Requests.ToArray() | Where-Object { $_ -match '^GET /drive/' })
 Assert-That (-not ($reqs | Where-Object { $_ -match 'NotPicked' })) 'refresh: an unpicked file is never requested'
-Assert-That (-not ($reqs | Where-Object { $_ -notmatch '^GET /drive/v3/files/[A-Za-z0-9_-]+\?fields=' })) 'refresh: only files.get by id, no listing or search of Drive' ($reqs -join ' / ')
+Assert-That (-not ($reqs | Where-Object { $_ -notmatch '^GET /drive/v3/files/[A-Za-z0-9_-]+\?fields=' -and $_ -notmatch '^GET /drive/v3/about\?fields=user%28permissionId%29 ' })) 'refresh: only files.get by id (plus the account check), no listing or search of Drive' ($reqs -join ' / ')
 Assert-That (-not ($reqs | Where-Object { $_ -match 'alt=media|export' })) 'refresh: no file content is downloaded'
 $fake.FailNextDriveWith401 = 1
 $n = $drive.RefreshAsync([Threading.CancellationToken]::None).GetAwaiter().GetResult()

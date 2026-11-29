@@ -5,6 +5,7 @@ import { initializeApp } from 'firebase/app';
 import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource } from 'firebase/ai';
 import { intentSchema, toJsonSchema, SYSTEM_PROMPT, buildPrompt, parseIntent, onDeviceApiPresent } from './classifier.js';
 import { renderWeb, runWebSearch, ensureAppCheck } from './web.js';
+import { installNetGuard, withCloudSearch, NEVER_CLOUD_MODEL } from './netguard.js';
 import { needsOnDeviceInference } from './preflight.js';
 
 // V0.2 preflight is on in every normal build. Benchmarks build a V0.1-equivalent bundle with
@@ -129,6 +130,7 @@ async function start() {
     await stage('create-model', async () => {
       state.model = getGenerativeModel(state.ai, {
         mode: InferenceMode.ONLY_ON_DEVICE,   // never PREFER_ON_DEVICE: that may fall back to the cloud
+        inCloudParams: { model: NEVER_CLOUD_MODEL },   // marks any SDK cloud fallback so the network guard always blocks it
         onDeviceParams: { createOptions: CREATE_OPTIONS, promptOptions: { responseConstraint: toJsonSchema(intentSchema) } },
       });
     });
@@ -237,9 +239,13 @@ async function runLoop(onDevice) {
 
 async function webSearch(eventId, query) {
   try {
+    // Consent and approval are re-checked by the helper at the moment of sending (the user may have unticked
+    // Cloud search since the approval). Only then is exactly one call to the chosen model let through.
+    await api('/api/web-begin', { eventId, query });
     await ensureAppCheck(state.app, state.config);
     log('Cloud web search (Gemini + Google Search): "' + query + '"', 'warn');
-    const r = await runWebSearch(state.ai, query, $('webmodel').value.trim());
+    const modelName = $('webmodel').value.trim();
+    const r = await withCloudSearch(modelName, () => runWebSearch(state.ai, query, modelName));
     renderWeb($('web'), r);
     await api('/api/web-result', { eventId, query, answer: r.answer.slice(0, 600), grounded: r.grounded, sources: r.sources.slice(0, 5) });
   } catch (e) {
@@ -248,6 +254,8 @@ async function webSearch(eventId, query) {
     try { await api('/api/web-result', { eventId, query, error: String(e.message || e).slice(0, 160) }); } catch {}
   }
 }
+
+installNetGuard(globalThis, (m, c) => log(m, c));   // before any Firebase object exists
 
 window.addEventListener('DOMContentLoaded', async () => {
   $('start').addEventListener('click', start);
