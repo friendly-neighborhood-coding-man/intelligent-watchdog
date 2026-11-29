@@ -35,3 +35,6 @@ demo-files/
 
 # Google OAuth client settings and API key (Phase 2 Drive); the token itself lives encrypted in %LOCALAPPDATA%\clcx
 google-oauth.local.json
+
+# Demo MOCK Google config written by demo\mock-google.ps1 -Start
+demo/google-mock.local.json
