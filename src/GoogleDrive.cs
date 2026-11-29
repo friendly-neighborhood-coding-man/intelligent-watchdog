@@ -32,6 +32,9 @@ namespace Watchdog
         public string TokenEndpoint { get; set; } = "https://oauth2.googleapis.com/token";
         public string RevokeEndpoint { get; set; } = "https://oauth2.googleapis.com/revoke";
         public string DriveBase { get; set; } = "https://www.googleapis.com/drive/v3/";
+        public string DocsBase { get; set; } = "https://docs.googleapis.com/";       // documents.get (drive.file is enough)
+        public string SheetsBase { get; set; } = "https://sheets.googleapis.com/";   // spreadsheets.get, values.get
+        public string SlidesBase { get; set; } = "https://slides.googleapis.com/";   // presentations.get
 
         public static GoogleConfig Load(string path, out string error)
         {
@@ -115,7 +118,7 @@ namespace Watchdog
             Tuple.Create(new Regex(@"/drive/v3/about$"), new[] { "fields" }),
             Tuple.Create(new Regex(@"/v1/documents/(?<id>[^/:]+)$"), new[] { "fields", "includeTabsContent" }),
             Tuple.Create(new Regex(@"/v4/spreadsheets/(?<id>[^/:]+)$"), new[] { "fields", "includeGridData" }),
-            Tuple.Create(new Regex(@"/v4/spreadsheets/(?<id>[^/:]+)/values/[^/:]+$"), new[] { "majorDimension", "valueRenderOption", "fields" }),
+            Tuple.Create(new Regex(@"/v4/spreadsheets/(?<id>[^/:]+)/values/[^/]+$"), new[] { "majorDimension", "valueRenderOption", "fields" }),
             Tuple.Create(new Regex(@"/v1/presentations/(?<id>[^/:]+)$"), new[] { "fields" }),
         };
 
@@ -421,6 +424,8 @@ namespace Watchdog
         }
 
         public int Count { get { lock (gate) return picked.Count; } }
+        public PickedFile Find(string id) { lock (gate) { PickedFile p; return id != null && picked.TryGetValue(id, out p) ? p : null; } }
+        public PickedFile FindByLink(string link) { lock (gate) return picked.Values.FirstOrDefault(p => p.WebViewLink == link); }
         public List<PickedFile> Picked() { lock (gate) return picked.Values.Select(p => p).ToList(); }
 
         // Ids from Google's Picker redirect (picked_file_ids). Names and types come with the next refresh.

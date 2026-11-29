@@ -1455,7 +1455,7 @@ public class MeetingPanel : Form
 # Compiling the C# above takes up to a minute, so keep the result as a DLL named
 # after the source hash and the PowerShell version; edits to the C# rebuild it.
 # The Trial V0.1 classes (src\TrialCore.cs, src\TrialUi.cs) are compiled in too; they stay idle unless trial.json enables them.
-$trialSources = @('src\TrialCore.cs', 'src\TrialUi.cs', 'src\GoogleDrive.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$trialSources = @('src\TrialCore.cs', 'src\TrialUi.cs', 'src\GoogleDrive.cs', 'src\GoogleWorkspace.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $refs += @('System.Net.Sockets', 'System.Security.Cryptography', 'System.IO.FileSystem.Watcher', 'System.Threading.ThreadPool') | Where-Object { try { [void][System.Reflection.Assembly]::Load($_); $true } catch { $false } }
 $allText = (@($source) + @($trialSources | ForEach-Object { Get-Content $_ -Raw })) -join "`n"
 $sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($allText + $PSVersionTable.PSVersion))

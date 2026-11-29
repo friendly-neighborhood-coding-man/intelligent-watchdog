@@ -144,8 +144,20 @@ public class FakeGoogle : IDisposable
             Tuple<int, string> f;
             return Files.TryGetValue(Uri.UnescapeDataString(m.Groups[1].Value), out f) ? f : Tuple.Create(404, "{\"error\":{\"code\":404}}");
         }
+        if (method == "GET")
+        {
+            string path = Uri.UnescapeDataString(target.Split('?')[0]);
+            Tuple<int, string> api;
+            if (Api.TryGetValue(path, out api))
+            {
+                if (bearer == null || !bearer.StartsWith("at-")) return Tuple.Create(401, "{\"error\":{\"code\":401}}");
+                return api;
+            }
+        }
         return Tuple.Create(404, "{}");
     }
+    // Docs, Sheets and Slides responses by (unescaped) path, e.g. "/docs/v1/documents/<id>".
+    public readonly ConcurrentDictionary<string, Tuple<int, string>> Api = new ConcurrentDictionary<string, Tuple<int, string>>();
 
     public void Dispose() { cts.Cancel(); try { listener.Stop(); } catch { } }
 }

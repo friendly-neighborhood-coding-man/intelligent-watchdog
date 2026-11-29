@@ -15,7 +15,7 @@ $refs = $refs | Where-Object { try { [void][System.Reflection.Assembly]::Load($_
 $work = Join-Path $PSScriptRoot '.work'; New-Item -ItemType Directory -Force $work | Out-Null
 $main = Join-Path $work 'ClcxHelper.cs'; Set-Content $main $source -Encoding utf8
 $out = Join-Path $work "build-$PID.dll"
-Add-Type -ReferencedAssemblies $refs -Path $main, (Join-Path $root 'src\TrialCore.cs'), (Join-Path $root 'src\TrialUi.cs'), (Join-Path $root 'src\GoogleDrive.cs') -OutputAssembly $out -OutputType Library
+Add-Type -ReferencedAssemblies $refs -Path $main, (Join-Path $root 'src\TrialCore.cs'), (Join-Path $root 'src\TrialUi.cs'), (Join-Path $root 'src\GoogleDrive.cs'), (Join-Path $root 'src\GoogleWorkspace.cs') -OutputAssembly $out -OutputType Library
 $asm = [Reflection.Assembly]::LoadFile($out)
 $names = 'ClcxHelper', 'MeetingAssist', 'MeetingPanel', 'AudioSource', 'Watchdog.TrialPanel', 'Watchdog.FileIndex', 'Watchdog.CompanionBridge'
 $missing = $names | Where-Object { -not $asm.GetType($_) }
