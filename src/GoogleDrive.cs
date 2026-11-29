@@ -150,7 +150,14 @@ namespace Watchdog
         {
             string why = Check(request);
             if (why != null) throw new InvalidOperationException("Google API call blocked by the read-only allowlist (" + why + ")");
-            return base.SendAsync(request, ct);
+            return Track(request, ct);
+        }
+
+        async Task<HttpResponseMessage> Track(HttpRequestMessage request, CancellationToken ct)
+        {
+            ExternalActivity.Begin("google-api");
+            try { return await base.SendAsync(request, ct); }
+            finally { ExternalActivity.End("google-api"); }
         }
     }
 
@@ -291,8 +298,10 @@ namespace Watchdog
         async Task<JsonElement> PostForm(string url, Dictionary<string, string> form)
         {
             HttpResponseMessage r;
+            ExternalActivity.Begin("google-signin");
             try { r = await http.PostAsync(url, new FormUrlEncodedContent(form)); }
             catch (Exception ex) { throw new GoogleAuthException("Google unreachable: " + ex.Message); }
+            finally { ExternalActivity.End("google-signin"); }
             string body = await r.Content.ReadAsStringAsync();
             JsonElement j;
             try { using (var d = JsonDocument.Parse(string.IsNullOrEmpty(body) ? "{}" : body)) j = d.RootElement.Clone(); } catch { j = default(JsonElement); }

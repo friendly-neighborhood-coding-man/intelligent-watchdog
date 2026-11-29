@@ -23,4 +23,21 @@ if ($missing) { Write-Host "build: FAIL, missing types $missing"; exit 1 }
 foreach ($m in 'TranscribeChunk', 'TranscribeGroq', 'RunAssist', 'Ask', 'WriteNotes', 'FinishTrial', 'AddSegments') {
     if (-not $asm.GetType('MeetingAssist').GetMethod($m, [Reflection.BindingFlags]'Instance,NonPublic,Public')) { Write-Host "build: FAIL, MeetingAssist.$m missing"; exit 1 }
 }
+# UI smoke (no window shown): the privacy panel lists configured vs observed lines; the viewer shows text only.
+$ppType = $asm.GetType('Watchdog.PrivacyPanel'); $plType = $asm.GetType('Watchdog.PrivacyLine')
+$line = [Activator]::CreateInstance($plType); $line.Item = 'Microphone'; $line.Configured = 'captured during a meeting'; $line.Observed = 'CAPTURING (0:05)'; $line.Active = $true
+$listT = [System.Collections.Generic.List`1].MakeGenericType($plType); $lines = [Activator]::CreateInstance($listT); $lines.Add($line)
+$funcT = [System.Func`1].MakeGenericType($listT)
+$src = [System.Linq.Expressions.Expression]::Lambda($funcT, [System.Linq.Expressions.Expression]::Constant($lines, $listT)).Compile()
+$panel = [Activator]::CreateInstance($ppType, @($src, $null, $null, $null))
+$lv = $panel.Controls | Where-Object { $_ -is [System.Windows.Forms.ListView] }
+if (-not $lv -or $lv.Items.Count -ne 1 -or $lv.Items[0].SubItems[3].Text -ne 'CAPTURING (0:05)' -or $lv.Items[0].SubItems[0].Text -ne '●') { Write-Host 'build: FAIL, privacy panel lines'; exit 1 }
+$panel.Dispose()
+$wv = [Activator]::CreateInstance($asm.GetType('Watchdog.WorkspaceViewer'), @('Synthetic plan', 'Google Docs (MOCK)', $null))
+$wc = [Activator]::CreateInstance($asm.GetType('Watchdog.WorkspaceContent')); $wc.Text = "line one`nline two"; $wc.Truncated = $true
+$wv.Show($wc)
+$tb = $wv.Controls | Where-Object { $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1
+if (-not $tb.ReadOnly -or $tb.Text -notmatch 'line two' -or $tb.Text -notmatch 'cut for display') { Write-Host 'build: FAIL, workspace viewer'; exit 1 }
+$wv.Dispose()
+Write-Host 'ui smoke: PASS (privacy panel shows configured vs observed, viewer is read-only)'
 Write-Host 'build: PASS (classic helper + trial classes compile together; classic methods still present)'

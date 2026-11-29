@@ -114,6 +114,28 @@ namespace Watchdog
 
     // What a file card may open. Cards shell-open documents only: never programs, scripts, installers or shortcuts
     // (a .lnk or .url can point anywhere), and Drive links only on Google's own https hosts.
+    // Observed (not configured) data leaving the machine, per kind, for the privacy panel. Counts and times only.
+    public static class ExternalActivity
+    {
+        class Slot { public int InFlight; public DateTime LastStart = DateTime.MinValue, LastEnd = DateTime.MinValue; public int Count; }
+        static readonly Dictionary<string, Slot> slots = new Dictionary<string, Slot>();
+        static readonly object gate = new object();
+        public static void Begin(string kind) { lock (gate) { Slot s; if (!slots.TryGetValue(kind, out s)) slots[kind] = s = new Slot(); s.InFlight++; s.Count++; s.LastStart = DateTime.Now; } }
+        public static void End(string kind) { lock (gate) { Slot s; if (slots.TryGetValue(kind, out s)) { s.InFlight = Math.Max(0, s.InFlight - 1); s.LastEnd = DateTime.Now; } } }
+        public static void Reset(string kind) { lock (gate) slots.Remove(kind); }
+        // "sending now", "last at 14:02:11 (3 this session)" or "none this session"
+        public static string Describe(string kind, out bool active, TimeSpan? staleAfter = null)
+        {
+            lock (gate)
+            {
+                Slot s; active = false;
+                if (!slots.TryGetValue(kind, out s) || s.Count == 0) return "none this session";
+                if (s.InFlight > 0 && (staleAfter == null || DateTime.Now - s.LastStart < staleAfter.Value)) { active = true; return "SENDING NOW"; }
+                return "last at " + (s.LastEnd > s.LastStart ? s.LastEnd : s.LastStart).ToString("HH:mm:ss") + " (" + s.Count + " this session)";
+            }
+        }
+    }
+
     public static class FileOpenPolicy
     {
         static readonly HashSet<string> Unsafe = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -1242,6 +1264,7 @@ namespace Watchdog
                     if (!CloudEnabled()) { approvedWeb.Remove(bid); Log("  web search held back: cloud consent withdrawn before sending"); return Err(409, "cloud consent withdrawn"); }
                     if (!webBegun.Add(bid)) return Err(409, "already started");
                 }
+                ExternalActivity.Begin("cloud-search");
                 return Json(200, new { ok = true });
             }
             if (r.Path == "/api/web-result")
@@ -1252,6 +1275,7 @@ namespace Watchdog
                 lock (gate) { if (!approvedWeb.TryGetValue(wid, out approved)) approved = null; else approvedWeb.Remove(wid); }
                 if (approved == null) { Log("  web result refused: event " + wid + " was not an approved web search"); return Err(409, "not an approved web search"); }
                 if (Str(body, "query", 80) != approved) { Log("  web result refused: query differs from the approved one"); return Err(409, "query differs from the approved one"); }
+                lock (gate) { if (webBegun.Contains(wid)) ExternalActivity.End("cloud-search"); }
                 if (OnWebResult != null) OnWebResult(body);
                 return Json(200, new { ok = true });
             }

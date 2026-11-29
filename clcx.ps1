@@ -128,6 +128,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         menu.Items.Insert(1, new ToolStripMenuItem("Open Meeting Supporter companion", null, (s, e) => OpenCompanion()));
         menu.Items.Insert(2, new ToolStripMenuItem("Open teleprompter", null, (s, e) => OpenTeleprompter()));
         menu.Items.Insert(3, new ToolStripMenuItem("Rebuild file index", null, (s, e) => Task.Run(() => { if (Files != null) Files.Reconcile(); })));
+        menu.Items.Insert(4, new ToolStripMenuItem("Privacy and status", null, (s, e) => ShowPrivacy()));
         Files = new Watchdog.FileIndex(indexPath, roots) { Log = Log };
         if (Files.Roots.Count == 0) Log("trial: no valid folders to index; set indexFolders with trial.ps1 -Folder");
         Task.Run(() => { try { Files.Start(true); } catch (Exception ex) { Log("trial: file index failed: " + ex.Message); } });
@@ -250,6 +251,7 @@ public class ClcxHelper : NativeWindow, IDisposable
     public Watchdog.GoogleConfig GConfig;
     public Watchdog.GoogleAuth GAuth;
     public Watchdog.DriveIndex Drive;
+    public Watchdog.WorkspaceReader Workspace;
 
     public void StartDrive(string configPath, string dataDir)
     {
@@ -258,11 +260,12 @@ public class ClcxHelper : NativeWindow, IDisposable
         if (GConfig == null) { Log("google: Drive is on in trial.json but " + err + "; Drive stays off"); return; }
         GAuth = new Watchdog.GoogleAuth(GConfig, new Watchdog.TokenStore(Path.Combine(dataDir, "google-token.bin"))) { Log = Log };
         Drive = new Watchdog.DriveIndex(Path.Combine(dataDir, "trial", "drive-picked.json"), GAuth, GConfig.DriveBase) { Log = Log };
+        Workspace = new Watchdog.WorkspaceReader(GConfig, GAuth, Drive) { Log = Log };
         Drive.Changed += () => { if (Files != null) Files.SetExternal("drive", Drive.ToIndexed()); };
         // One Desktop OAuth client, Google's desktop Picker: consent and file selection in the browser, picked ids back
         // on the loopback redirect. Running it again picks more files.
-        menu.Items.Insert(4, new ToolStripMenuItem("Choose Google Drive files...", null, (s, e) => ConnectDrive()));
-        menu.Items.Insert(5, new ToolStripMenuItem("Disconnect Google Drive", null, (s, e) => DisconnectDrive()));
+        menu.Items.Insert(5, new ToolStripMenuItem("Choose Google Drive files...", null, (s, e) => ConnectDrive()));
+        menu.Items.Insert(6, new ToolStripMenuItem("Disconnect Google Drive", null, (s, e) => DisconnectDrive()));
         Log("google: Drive integration on (" + (GAuth.Connected ? "connected" : "not connected") + ", " + Drive.Count + " picked file(s))");
         if (GAuth.Connected) RefreshDrive();
     }
@@ -295,6 +298,62 @@ public class ClcxHelper : NativeWindow, IDisposable
             }
             catch (Exception ex) { Log("google: connect failed: " + ex.Message); uiCtx.Post(_ => Notify("Google Drive: " + ex.Message, ToolTipIcon.Warning), null); }
         });
+    }
+
+    // A picked Google Doc, Sheet or Slides opened read-only from its card. Content stays in the viewer window.
+    public void ReadWorkspace(Watchdog.IndexedFile f)
+    {
+        if (Workspace == null || Drive == null || f == null) return;
+        var p = Drive.FindByLink(f.Path);
+        if (p == null) { Notify("That Drive file is no longer in your picked files."); return; }
+        bool sheet = p.MimeType == Watchdog.WorkspaceReader.SheetMime;
+        string kind = p.MimeType == Watchdog.WorkspaceReader.DocMime ? "Google Docs" : sheet ? "Google Sheets" : "Google Slides";
+        var viewer = new Watchdog.WorkspaceViewer(p.Name ?? f.Name, kind + " (live from your Google account)", sheet ? (Func<string, Task<Watchdog.WorkspaceContent>>)(r => Workspace.ReadRangeAsync(p.Id, r)) : null);
+        viewer.Show();
+        Task.Run(async () =>
+        {
+            try
+            {
+                var c = p.MimeType == Watchdog.WorkspaceReader.DocMime ? await Workspace.ReadDocAsync(p.Id) : sheet ? await Workspace.SheetInfoAsync(p.Id) : await Workspace.ReadSlidesAsync(p.Id);
+                uiCtx.Post(_ => { try { viewer.Show(c); } catch {} }, null);
+            }
+            catch (Exception ex) { string why = ex is Watchdog.WorkspaceException || ex is Watchdog.GoogleAuthException ? ex.Message : ex.GetType().Name; uiCtx.Post(_ => { try { viewer.Fail(why); } catch {} }, null); }
+        });
+    }
+
+    // Privacy and status panel: configured capability next to what is actually observed right now.
+    public System.Collections.Generic.List<Watchdog.PrivacyLine> PrivacyLines()
+    {
+        var m = meeting;
+        bool rec = m != null && !m.IsStopping;
+        var l = new System.Collections.Generic.List<Watchdog.PrivacyLine>();
+        string el = rec ? ((int)(DateTime.Now - m.StartedAt).TotalMinutes) + ":" + (DateTime.Now - m.StartedAt).Seconds.ToString("00") : "";
+        l.Add(new Watchdog.PrivacyLine { Item = "Microphone", Configured = Trial ? "captured during a meeting" : "classic mode", Observed = rec ? "CAPTURING (" + el + ")" : "not capturing", Active = rec });
+        l.Add(new Watchdog.PrivacyLine { Item = "System audio", Configured = "captured during a meeting", Observed = rec ? "CAPTURING (" + el + ")" : "not capturing", Active = rec });
+        bool cloudAsr = Transcriber == "groq";
+        l.Add(new Watchdog.PrivacyLine { Item = "Transcription", Configured = cloudAsr ? "CLOUD (Groq): audio leaves this PC" : Transcriber == "local" ? "local whisper.cpp (" + Path.GetFileName(WhisperModel) + ")" : Transcriber, Observed = rec ? (m.Chunks + " chunk(s) so far" + (cloudAsr ? ", sent to Groq" : ", on this PC")) : "idle", Active = rec && cloudAsr });
+        l.Add(new Watchdog.PrivacyLine { Item = "On-device AI (Gemini Nano)", Configured = "only on device; cloud fallback blocked", Observed = ClassifierLabel() });
+        bool a1;
+        string cs = Watchdog.ExternalActivity.Describe("cloud-search", out a1, TimeSpan.FromSeconds(90));
+        l.Add(new Watchdog.PrivacyLine { Item = "Cloud search (Gemini)", Configured = m != null && m.CloudOn ? "ALLOWED this meeting (short query only)" : "off", Observed = cs, Active = a1 });
+        bool gConn = GAuth != null && GAuth.Connected;
+        l.Add(new Watchdog.PrivacyLine { Item = "Google account", Configured = GConfig == null ? "Drive feature off" : gConn ? "connected (drive.file: picked files only)" : "not connected", Observed = gConn ? "token stored, encrypted" : "no token" });
+        l.Add(new Watchdog.PrivacyLine { Item = "Picked Drive files", Configured = Drive == null ? "-" : Drive.Count + " file(s)", Observed = Drive == null ? "-" : "names and dates only; text read only when you click read" });
+        bool a2, a3;
+        string ga = Watchdog.ExternalActivity.Describe("google-api", out a2), gs = Watchdog.ExternalActivity.Describe("google-signin", out a3);
+        l.Add(new Watchdog.PrivacyLine { Item = "Data to Google (API)", Configured = GConfig == null ? "off" : "read-only allowlist", Observed = ga, Active = a2 });
+        l.Add(new Watchdog.PrivacyLine { Item = "Google sign-in traffic", Configured = GConfig == null ? "off" : "token refresh as needed", Observed = gs, Active = a3 });
+        l.Add(new Watchdog.PrivacyLine { Item = "Transcript", Configured = TrialTranscriptDir + (TrialTranscriptDir != null && Regex.IsMatch(TrialTranscriptDir, "OneDrive|Dropbox|Google Drive|iCloud") ? "  (SYNCED FOLDER)" : ""), Observed = rec ? "writing line by line" : "not writing" });
+        return l;
+    }
+
+    PrivacyPanelHolder privacyHolder = new PrivacyPanelHolder();
+    class PrivacyPanelHolder { public Watchdog.PrivacyPanel Panel; }
+    public void ShowPrivacy()
+    {
+        if (privacyHolder.Panel != null && !privacyHolder.Panel.IsDisposed) { privacyHolder.Panel.Activate(); return; }
+        privacyHolder.Panel = new Watchdog.PrivacyPanel(PrivacyLines, () => { var m = meeting; if (m != null && !m.IsStopping) m.Stop(); }, () => DisconnectDrive(), () => { var m = meeting; if (m != null) m.CloudOff(); });
+        privacyHolder.Panel.Show();
     }
 
     void DisconnectDrive()
@@ -882,6 +941,8 @@ public class MeetingAssist
     int synthNext;
     string lastLine = "";
     public bool CloudOn { get { return tpanel != null && tpanel.CloudOn; } }
+    public void CloudOff() { if (tpanel != null) tpanel.CloudOff(); }
+    public int Chunks { get { return chunkNo; } }
     public bool IsStopping { get { return stopping; } }
     public DateTime StartedAt { get { return started; } }
     public bool PanelVisible { get { return tpanel != null && tpanel.Visible; } }
@@ -897,6 +958,8 @@ public class MeetingAssist
         tpanel.StopRequested += Stop;
         tpanel.CompanionRequested += host.OpenCompanion;
         tpanel.TeleprompterRequested += host.OpenTeleprompter;
+        tpanel.PrivacyRequested += host.ShowPrivacy;
+        tpanel.ReadRequested += host.ReadWorkspace;
         tpanel.CloudToggled += on => host.Log("  cloud web search " + (on ? "enabled" : "disabled") + " for this meeting");
         tpanel.FindRequested += q =>
         {

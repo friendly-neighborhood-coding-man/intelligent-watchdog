@@ -14,7 +14,8 @@ namespace Watchdog
         [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
 
-        public event Action StopRequested, CompanionRequested, TeleprompterRequested;
+        public event Action StopRequested, CompanionRequested, TeleprompterRequested, PrivacyRequested;
+        public event Action<IndexedFile> ReadRequested;   // a picked Google Doc, Sheet or Slides: read-only view
         public event Action<bool> CloudToggled;
         public event Action<string> FindRequested;
         public Func<string, bool> CanOpen = p => false;   // only files the index knows and that still exist
@@ -68,11 +69,13 @@ namespace Watchdog
             var tele = new Button { Text = "Teleprompter", AutoSize = true };
             cloud = new CheckBox { Text = "Cloud search", AutoSize = true, Checked = false, Margin = new Padding(6, 7, 3, 3) };
             var stop = new Button { Text = "Stop", AutoSize = true, ForeColor = Color.Firebrick };
+            var priv = new Button { Text = "Privacy", AutoSize = true };
+            priv.Click += (s, e) => { if (PrivacyRequested != null) PrivacyRequested(); };
             comp.Click += (s, e) => { if (CompanionRequested != null) CompanionRequested(); };
             tele.Click += (s, e) => { if (TeleprompterRequested != null) TeleprompterRequested(); };
             cloud.CheckedChanged += (s, e) => { if (CloudToggled != null) CloudToggled(cloud.Checked); Render(); };
             stop.Click += (s, e) => { if (StopRequested != null) StopRequested(); };
-            buttons.Controls.AddRange(new Control[] { comp, tele, cloud, stop });
+            buttons.Controls.AddRange(new Control[] { comp, tele, priv, cloud, stop });
 
             grid.Controls.Add(top, 0, 0);
             grid.Controls.Add(live, 0, 1);
@@ -90,6 +93,7 @@ namespace Watchdog
         public new void Close() { closingForReal = true; base.Close(); }
 
         public bool CloudOn { get { return cloud.Checked; } }
+        public void CloudOff() { cloud.Checked = false; }
 
         void Render() { status.Text = "ASR " + asr + "   " + classifier + "   cloud " + (cloud.Checked ? "ON" : "off") + (note.Length > 0 ? "   " + note : ""); }
         public void SetElapsed(string elapsed, bool stopping) { rec.Text = stopping ? "■ saving..." : "● REC " + elapsed; rec.ForeColor = stopping ? Color.DimGray : Color.Firebrick; }
@@ -132,6 +136,13 @@ namespace Watchdog
             folder.Location = new Point(p.Width - 46, 19);
             folder.LinkClicked += (s, e) => Open(best.Path, true);
             if (drive) p.Controls.AddRange(new Control[] { link, path }); else p.Controls.AddRange(new Control[] { link, path, folder });
+            if (drive && (best.Ext == ".gdoc" || best.Ext == ".gsheet" || best.Ext == ".gslides"))
+            {
+                var read = new LinkLabel { Text = "read", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+                read.Location = new Point(p.Width - 40, 19);
+                read.LinkClicked += (s, e) => { if (ReadRequested != null) ReadRequested(best); };
+                p.Controls.Add(read);
+            }
             if (hits.Count > 1)
             {
                 var more = new LinkLabel { Text = "+" + (hits.Count - 1) + " more", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };
@@ -192,5 +203,86 @@ namespace Watchdog
         }
 
         static string Trunc(string s, int n) { s = s ?? ""; return s.Length <= n ? s : s.Substring(0, n - 1) + "…"; }
+    }
+
+    // Read-only view of one picked Google Doc, Sheet or Slides presentation. The text lives only in this window:
+    // nothing is saved, indexed or sent anywhere. A Sheet shows its sheet list and reads only the range typed here.
+    public class WorkspaceViewer : Form
+    {
+        readonly TextBox body;
+        readonly Label head;
+        public WorkspaceViewer(string title, string source, Func<string, System.Threading.Tasks.Task<WorkspaceContent>> readRange)
+        {
+            Text = "Read-only: " + title;
+            Size = new Size(560, 460); StartPosition = FormStartPosition.CenterScreen; Font = new Font("Segoe UI", 9f);
+            head = new Label { Dock = DockStyle.Top, Height = 34, ForeColor = Color.DimGray, Padding = new Padding(6, 4, 6, 0), Text = source + " · read-only · not saved · never sent to AI" };
+            body = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 9f), Text = "Loading..." };
+            Controls.Add(body);
+            if (readRange != null)
+            {
+                var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(4, 2, 4, 0) };
+                var range = new TextBox { Width = 220, PlaceholderText = "Range, e.g. Summary!A1:D20" };
+                var get = new Button { Text = "Read range", AutoSize = true };
+                get.Click += async (s, e) =>
+                {
+                    get.Enabled = false;
+                    try { var c = await readRange(range.Text); body.Text = c.Text.Replace("\n", Environment.NewLine) + (c.Truncated ? Environment.NewLine + "[cut for display]" : ""); }
+                    catch (Exception ex) { body.Text = "Not read: " + (ex.InnerException ?? ex).Message; }
+                    finally { get.Enabled = true; }
+                };
+                bar.Controls.AddRange(new Control[] { range, get });
+                Controls.Add(bar);
+            }
+            Controls.Add(head);
+        }
+        public void Show(WorkspaceContent c) { body.Text = (c.Text ?? "").Replace("\n", Environment.NewLine) + (c.Truncated ? Environment.NewLine + "[cut for display; open it in Google for the rest]" : ""); }
+        public void Fail(string why) { body.Text = "Not read: " + why; }
+    }
+
+    // Privacy and status: what is configured versus what is actually happening right now.
+    public class PrivacyLine { public string Item, Configured, Observed; public bool Active; }
+
+    public class PrivacyPanel : Form
+    {
+        readonly ListView list;
+        readonly Func<List<PrivacyLine>> source;
+        readonly System.Windows.Forms.Timer timer;
+        public PrivacyPanel(Func<List<PrivacyLine>> source, Action stopRecording, Action disconnectGoogle, Action cloudOff)
+        {
+            this.source = source;
+            Text = "Meeting Supporter: privacy and status";
+            Size = new Size(620, 360); StartPosition = FormStartPosition.CenterScreen; Font = new Font("Segoe UI", 9f); TopMost = true;
+            list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable };
+            list.Columns.Add("", 22); list.Columns.Add("What", 170); list.Columns.Add("Configured", 170); list.Columns.Add("Observed now", 230);
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(4) };
+            var stop = new Button { Text = "Stop recording", AutoSize = true, ForeColor = Color.Firebrick };
+            var off = new Button { Text = "Cloud search off", AutoSize = true };
+            var disc = new Button { Text = "Disconnect Google", AutoSize = true };
+            stop.Click += (s, e) => { if (stopRecording != null) stopRecording(); Refresh2(); };
+            off.Click += (s, e) => { if (cloudOff != null) cloudOff(); Refresh2(); };
+            disc.Click += (s, e) => { if (disconnectGoogle != null) disconnectGoogle(); Refresh2(); };
+            bar.Controls.AddRange(new Control[] { stop, off, disc });
+            var note = new Label { Dock = DockStyle.Top, Height = 30, ForeColor = Color.DimGray, Padding = new Padding(6, 6, 6, 0), Text = "● = happening now (observed). \"Configured\" is what is allowed; only \"Observed now\" says what is actually running." };
+            Controls.Add(list); Controls.Add(bar); Controls.Add(note);
+            timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            timer.Tick += (s, e) => Refresh2();
+            timer.Start();
+            FormClosed += (s, e) => timer.Dispose();
+            Refresh2();
+        }
+        void Refresh2()
+        {
+            List<PrivacyLine> lines;
+            try { lines = source(); } catch { return; }
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (var l in lines)
+            {
+                var it = new ListViewItem(new[] { l.Active ? "●" : "", l.Item, l.Configured, l.Observed });
+                if (l.Active) it.ForeColor = Color.Firebrick;
+                list.Items.Add(it);
+            }
+            list.EndUpdate();
+        }
     }
 }
