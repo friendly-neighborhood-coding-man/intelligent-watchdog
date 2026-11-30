@@ -80,7 +80,7 @@ Live validation of the Google and cloud-search paths at scale, a signed installe
 **Live validation status [OWNER: update from the operator checklist results]:**
 - On-device classification through Firebase AI Logic: **verified live** on the author's PC (Nov 23, and Dec 1 at 03:53 KST with the Start Demo flow).
 - The rule that only the user's own voice can start a cloud search: **verified live** (Dec 1).
-- Cloud search with App Check (enforced): the HTTP 401 was fixed by initializing App Check before the cloud AI instance. The App Check token exchange and the authenticated request were **verified live**. The grounded answer was refused by the Gemini free-tier quota (HTTP 429): **pending** / **passed on <date> with <model>**.
+- Cloud search with App Check (enforced): the HTTP 401 was fixed by initializing App Check before the cloud AI instance. The App Check token exchange and the authenticated request were **verified live**. After billing was enabled, a grounded answer **passed live on Dec 1, 06:26 KST** (`gemini-3.8-flash`, HTTP 200, 1 Google Search source; standalone smoke test with the same SDK, config and App Check path as the companion).
 - Google Drive, Docs, Sheets, Slides: implemented, Google Cloud configured, tested against a fake Google server; live sign-in **pending** / **passed on <date>**.
 
 ## Links
