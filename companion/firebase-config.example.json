@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy to firebase-config.local.json (gitignored) and fill in the web app config from Firebase console > Project settings > Your apps. The two App Check fields are needed only for the optional cloud search. Never commit the filled-in file or the App Check debug token.",
+  "firebaseConfig": {
+    "apiKey": "<web API key from Firebase project settings>",
+    "authDomain": "<project-id>.firebaseapp.com",
+    "projectId": "<project-id>",
+    "appId": "<1:...:web:... app id>",
+    "messagingSenderId": "<sender id>"
+  },
+  "recaptchaEnterpriseSiteKey": "<optional: reCAPTCHA Enterprise site key registered for App Check>",
+  "appCheckDebug": true
+}

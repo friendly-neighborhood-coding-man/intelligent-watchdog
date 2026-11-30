@@ -1,115 +1,171 @@
-# Intelligent Watchdog
+# Intelligent Watchdog: Meeting Supporter
 
-Two things live in this repository:
+**A quiet meeting assistant for Windows and Chrome that keeps meeting speech on your PC.** It listens to your meeting, transcribes it locally, and uses **Gemini Nano through Firebase AI Logic, on device**, to notice when someone asks for a document. When that happens it shows a small card with the right file from folders you chose, or from Google Drive files you picked. A cloud model is used only for a public web question that **you** ask out loud, after you switch Cloud search on for that meeting, and then only the short query leaves the PC.
 
-1. **clcx**, the original helper (`clcx.ps1`). Select text that starts with `cl` (Claude) or `cx` (Codex), press **Ctrl+Alt+C**, and the selection is replaced with the answer. **Ctrl+Alt+M** starts the original meeting assist. This is the default, and it is unchanged.
-2. **Meeting Supporter Trial V0.1**, an opt-in mode of the same helper. It listens, transcribes locally, notices when someone asks for a document (or, if you allow it, public information), shows a small result card, and otherwise stays silent. No summaries, no suggested replies, no screenshots. See [TRIAL_V0.1_REPORT.md](TRIAL_V0.1_REPORT.md) for what is verified and what is not.
+> **Status: experimental hackathon build (#BuildHybridAI 2026).** It is not production software. See [Status and known limitations](#status-and-known-limitations) and [docs/DISCLOSURE.md](docs/DISCLOSURE.md) for what is verified live, what is tested only against mocks, and what came before the hackathon.
 
-| | clcx meeting assist (classic, default) | Meeting Supporter Trial V0.1 |
+## Why
+
+In a call, "Could you pull up the Q3 budget report?" usually means a pause while someone searches folders on a shared screen. Cloud meeting bots could help, but they upload everyone's voice and words. Watchdog does the routine part on the device:
+
+- **Private by default.** Audio is transcribed by local whisper.cpp. Each line is classified by Gemini Nano in Chrome. File names never go to any model, and nothing is uploaded unless you allow it.
+- **Silent unless useful.** There are no summaries and no suggested replies. A card appears only for an explicit request that a deterministic policy approves.
+- **Hybrid when you ask for it.** A public-information question ("Let me check the latest IEA electricity forecast") can go to a cloud Gemini model with Google Search grounding. This happens only when you have ticked **Cloud search** for this meeting and you asked yourself, and the answer comes back with citations.
+
+## How Firebase AI Logic is used
+
+| Where | What | Inference |
 |---|---|---|
-| Turned on by | nothing (default) | `pwsh -File trial.ps1 -Enable` |
-| Transcription | Groq Whisper (cloud) | local whisper.cpp in FFmpeg (`ggml-base.en.bin`); Groq only if you pick it explicitly; never a silent cloud fallback |
-| AI | Claude CLI: summary, suggested reply, Q&A, notes | Gemini Nano on device (Firebase AI Logic, `ONLY_ON_DEVICE`) classifies short lines into `NO_ACTION` / `LOCAL_FILE_SEARCH` / `WEB_SEARCH`; a deterministic policy decides |
-| Screenshots | every 60 s, read by Claude | none |
-| Popup | NOW / SAY / SO FAR + ask box | recording indicator, status, file and web cards, find box, Teleprompter, Cloud search tick box, Stop |
-| Output at stop | notes (summary, decisions, actions) + transcript | full transcript only, `.txt` and `.md`, in `Documents\Meeting notes` |
-| Web | Claude web search | off; per-meeting opt-in, Gemini + Google Search grounding, query only, cited |
+| [`companion/src/companion.js`](companion/src/companion.js) | `getAI(app, { backend: new GoogleAIBackend() })`, then `getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE, ... })`, `initializeDeviceModel()` and `generateContent()` for every transcript line. A JSON schema ([`classifier.js`](companion/src/classifier.js), `Schema` from `firebase/ai`) restricts the answer to `NO_ACTION`, `LOCAL_FILE_SEARCH` or `WEB_SEARCH` plus a short query. | **On device:** Gemini Nano through Chrome's Prompt API. |
+| [`companion/src/web.js`](companion/src/web.js) | `getGenerativeModel(ai, { mode: InferenceMode.ONLY_IN_CLOUD, inCloudParams: { model, tools: [{ googleSearch: {} }] } })` with **App Check** (`initializeAppCheck`, reCAPTCHA Enterprise provider; debug provider on localhost). | **Cloud:** a Gemini model with Google Search grounding, for one approved short query. |
+| [`companion/src/netguard.js`](companion/src/netguard.js) | A `fetch` guard installed before any Firebase object exists. It blocks every cloud Gemini request except the single approved web search. The SDK can otherwise fall back to the cloud in `ONLY_ON_DEVICE` mode when `LanguageModel` is missing; this was reproduced and is covered by a test. | Enforces the split. |
 
-## clcx (original helper)
+The routing between device and cloud is a **privacy decision, not a latency one**. Meeting speech is only ever classified on device (`ONLY_ON_DEVICE`, never `PREFER_ON_DEVICE`). The cloud model sees only a query that the Windows helper's deterministic policy approved.
 
-- **Ctrl+Alt+C**: replace the selection with Claude's (`cl ...`) or Codex's (`cx ...`) answer. The clipboard is restored afterwards.
-- **Ctrl+Alt+M** (classic mode): records system audio (Them) and your mic (Me), transcribes every 30 s with Groq (`GROQ_API_KEY`), screenshots now and then, and keeps a small always-on-top popup with NOW / SAY / SO FAR, refreshed by Claude. At stop, notes plus the transcript go to `Documents\Meeting notes`. The popup is hidden from screen sharing and never steals focus.
-- Settings are at the top of `clcx.ps1`. `$WhisperModel` points at `D:\AI\models\whisper\ggml-base.en.bin` for `$Transcriber = 'local'`.
+## Architecture
 
-## Meeting Supporter Trial V0.1
+```mermaid
+flowchart LR
+  subgraph PC["Windows PC"]
+    A["Meeting audio<br/>(system audio = Them, mic = Me)"] --> W["Local whisper.cpp<br/>(FFmpeg whisper filter)"]
+    W --> H["Windows helper (clcx.ps1 + src/*.cs)<br/>transcript, policy, file index, cards"]
+    H <-->|"loopback bridge 127.0.0.1:47613<br/>pairing code + bearer token"| C["Chrome companion page<br/>Firebase AI Logic"]
+    C --> N["Gemini Nano<br/>ON_DEVICE classifier"]
+    H --> F["Folders you chose<br/>(names and dates only)"]
+    H --> T["Transcript .txt/.md<br/>(local folder)"]
+  end
+  C -. "only an approved short query,<br/>only if Cloud search is on" .-> G["Gemini (cloud)<br/>+ Google Search grounding<br/>App Check"]
+  H -. "optional, read-only,<br/>drive.file picks only" .-> D["Google Drive / Docs /<br/>Sheets / Slides APIs"]
+```
 
-### Setup (once)
+1. The helper records the meeting, transcribes 15-second chunks locally, and writes the transcript line by line.
+2. Each line goes over the loopback bridge to the companion tab. Gemini Nano proposes `NO_ACTION`, `LOCAL_FILE_SEARCH` or `WEB_SEARCH`.
+3. The helper's `IntentPolicy` decides. It requires a request cue, a document word in the same clause, a query grounded in the spoken words, rate limits and dedup. For a web search it also requires the user's own voice and per-meeting consent.
+4. A file request searches the local index (names, folders and dates, never contents) and your picked Google Drive files, then shows a card. Clicking it opens the document. Nothing opens or is shared automatically.
+5. An approved web search runs in the companion with `ONLY_IN_CLOUD` and Google Search grounding. The consent is re-checked right before sending (`/api/web-begin`), and the answer is shown with its sources.
+6. If Gemini Nano is unavailable, a deterministic rules classifier takes over, and its cards are labelled **rules fallback**.
+
+## Features
+
+- **File cards** for explicit spoken requests ("Could you pull up the Q3 budget report?", "Where did we save the presentation from Friday?").
+- **Optional implicit references** (`trial.ps1 -ImplicitFiles on`): a card when a line names an indexed file exactly. Off by default.
+- **Cloud search** (off by default, per meeting): one grounded answer with citations, for a question in your own voice.
+- **Google Drive (optional, read-only):** cards for Drive files you pick with Google's desktop Picker (`drive.file` scope only). A **read** link opens a Google Doc, Sheet range or Slides deck in a read-only viewer. Nothing is stored or sent to any model, and an API gate blocks writes, downloads and searches.
+- **Teleprompter** that follows your voice using Chrome's on-device speech recognition (it refuses cloud recognition).
+- **Privacy panel** showing what is configured next to what is actually happening (microphone, transcription, on-device AI, cloud search, Google account, data sent), with Stop, Cloud search off and Disconnect buttons.
+- **Full transcript** saved locally at the end of the meeting. It is written line by line, so it survives a crash.
+
+The repository also contains **clcx**, the author's earlier personal helper that this project grew out of (Ctrl+Alt+C text replacement with the Claude or Codex CLI, and a "classic" cloud meeting assist). Classic mode is **not** part of the hackathon entry, is off whenever Meeting Supporter is enabled, and sends audio and text to cloud services by design. See [docs/DISCLOSURE.md](docs/DISCLOSURE.md).
+
+## Requirements
+
+- Windows 10 or 11 (x64), with [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) (`pwsh`).
+- Google Chrome (desktop) with the built-in Prompt API and Gemini Nano available. Chrome's [hardware requirements for built-in AI](https://developer.chrome.com/docs/ai/get-started) apply, plus about 20 GB of free disk on the drive that holds the companion's Chrome profile.
+- [Node.js](https://nodejs.org/) 20 or later and npm, to build the companion.
+- An FFmpeg build with the `whisper` audio filter on `PATH`, and the whisper.cpp model `ggml-base.en.bin` (about 142 MB).
+- A Firebase project on the free Spark plan, with a web app and Firebase AI Logic enabled (Gemini Developer API).
+- Optional: a Google Cloud OAuth **Desktop** client, for the Google Drive feature.
+
+## Installation
+
+The paths below use `D:\supporter` for the repository and `D:\AI\...` for models and the Chrome profile. Any folder works if you pass the same paths to `trial.ps1`.
 
 ```powershell
-# 1. Local Whisper model (about 142 MB). Check the SHA-256 against THIRD_PARTY_NOTICES.md.
-New-Item -ItemType Directory -Force D:\AI\models\whisper
+# 1. Get the code
+git clone https://github.com/friendly-neighborhood-coding-man/intelligent-watchdog D:\supporter
+cd D:\supporter
+
+# 2. Local speech model (check the hash against THIRD_PARTY_NOTICES.md)
+New-Item -ItemType Directory -Force D:\AI\models\whisper | Out-Null
 Invoke-WebRequest https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin -OutFile D:\AI\models\whisper\ggml-base.en.bin
 (Get-FileHash D:\AI\models\whisper\ggml-base.en.bin).Hash   # A03779C86DF3323075F5E796CB2CE5029F00EC8869EEE3FDFB897AFE36C6D002
 
-# 2. Companion (Chrome page served by the helper on localhost)
-cd D:\supporter\companion; npm ci; npm run build
+# 3. Companion (the Chrome page that runs Firebase AI Logic)
+cd companion; npm ci; npm run build; cd ..
 
-# 3. Firebase: put your web app's config in companion\firebase-config.local.json (gitignored).
-#    Optional, cloud search only (off by default): add "recaptchaEnterpriseSiteKey": "..." and "appCheckDebug": true.
-#    On localhost App Check uses the DEBUG PROVIDER. Do not add localhost to the reCAPTCHA allowed domains
-#    (Firebase warns against it). The first cloud search prints a debug token in the companion tab console;
-#    register it under App Check > Apps > Manage debug tokens and keep it private (never in Git, chat or logs).
+# 4. Firebase config (gitignored): copy the template and fill in your web app's values
+Copy-Item companion\firebase-config.example.json companion\firebase-config.local.json
+notepad companion\firebase-config.local.json
 
-# 4. Synthetic demo documents, then turn the trial on and restart the helper
-pwsh -File D:\supporter\demo\make-demo-files.ps1
-pwsh -File D:\supporter\trial.ps1 -Enable -Folder D:\supporter\demo-files -ChromeProfile D:\AI\chrome-companion -Restart
-pwsh -File D:\supporter\trial.ps1 -Status
+# 5. Synthetic demo documents, then enable Meeting Supporter and start the helper
+pwsh -File demo\make-demo-files.ps1
+pwsh -File trial.ps1 -Enable -Folder D:\supporter\demo-files -ChromeProfile D:\AI\chrome-companion -Transcriber local -Restart
+pwsh -File trial.ps1 -Status
 ```
 
-`trial.ps1` keeps its settings in `%LOCALAPPDATA%\clcx\trial.json` (never in Git): transcriber (`local`, `synthetic`, `groq`), model path, chunk length (15 s), folders to index, port (47613), Chrome profile.
+The helper runs as a tray icon. To start it at sign-in, run `pwsh -File install-autostart.ps1` once (it registers the scheduled task `clcx helper`). To start it by hand, run `pwsh -File clcx.ps1`.
 
-Gemini Nano needs about 20 GB free on the drive that holds the Chrome profile, which is why the companion gets its own profile on D:.
+Firebase console steps (AI Logic, App Check, debug token) and the Google Cloud steps for Drive are in [docs/OPERATOR_CHECKLIST.md](docs/OPERATOR_CHECKLIST.md), with links and expected results.
 
-**Only index folders you choose.** Drive roots, Windows, Program Files and AppData are refused. The index stores names, paths, sizes and dates, never contents, in `%LOCALAPPDATA%\clcx\trial\file-index.json`.
+## Configuration
 
-### Using it
+| File | In Git? | Purpose |
+|---|---|---|
+| `companion/firebase-config.example.json` | yes (template) | Copy to `firebase-config.local.json`: Firebase web app config, plus the optional App Check fields for cloud search. |
+| `google-oauth.example.json` | yes (template) | Copy to `google-oauth.local.json`: one Desktop OAuth client id and secret, for the optional Drive feature. |
+| `%LOCALAPPDATA%\clcx\trial.json` | no | Written by `trial.ps1`: transcriber, model path, chunk length, indexed folders, port, Chrome profile, transcript folder, feature switches. |
+| `%LOCALAPPDATA%\clcx\google-token.bin` | no | Google refresh token, DPAPI-encrypted for your Windows user. |
 
-1. Press **Ctrl+Alt+M**. The trial popup appears in the bottom-right corner with a red **REC** timer and a pairing code.
-2. Click **Companion** (or tray menu > Open Meeting Supporter companion). Chrome opens `http://localhost:47613/` in the companion profile. Type the 6-digit code and click **Pair and start on-device model**. That click is the user gesture Chrome needs; the first time it downloads Gemini Nano. Leave the tab open in the background.
-3. Talk. When someone says "Could you pull up the Q3 budget report?", a **FILE** card shows the best match within about one transcription chunk (15 s). Click the name to open it, or **folder** to show it in Explorer. Nothing opens or gets shared by itself.
-4. Optional: tick **Cloud search** for this meeting. Only then can a clear request for public information ("Can we find the latest IEA electricity forecast?") run one grounded Gemini search with just the short query. The full answer, sources and Google Search suggestions are in the companion tab; a **WEB** card in the popup shows the first source.
-5. **Teleprompter** opens a script page that follows your speech on device (Chrome's on-device speech recognition; it refuses to use cloud recognition). Click a word or use the arrow keys to jump.
-6. Press **Ctrl+Alt+M** or **Stop**. The complete transcript is saved as `Meeting <date> transcript.txt` and `.md` in `Documents\Meeting notes` and opened. It is written line by line during the meeting, so it survives crashes and failing services.
+Useful `trial.ps1` switches: `-Status`, `-Enable`, `-Disable` (back to classic), `-Folder <paths>`, `-Transcriber local|synthetic|groq`, `-Fixture <script>` (for the synthetic transcriber), `-ImplicitFiles on|off`, `-GoogleDrive on|off`, `-TranscriptDir <path>`, `-Restart`.
 
-A spoken file request only gets a card when the request word ("pull up", "find", "open"), the document word ("report", "deck", "folder") and most of the query words are in the **same clause**. This stops two sentences merged by transcription, such as "It's in the shared decks folder. Can we find the latest IEA forecast?", from turning into a file card. The rule covers only explicit spoken file requests: it does not apply to manual lookups or web search. To turn it off: `pwsh -File D:\supporter\trial.ps1 -SameClause off -Restart` (`-SameClause on` turns it back on, which is the default).
+**Only index folders you choose.** Drive roots, Windows, Program Files and AppData are refused.
 
-**Implicit file references (off by default).** Turn this on with `pwsh -File D:\supporter\trial.ps1 -ImplicitFiles on -Restart`, and off again with `-ImplicitFiles off -Restart`. When it is on, a line that names an indexed file exactly, such as "Let's review the Q3 Budget Report.csv", gets a **FILE · mentioned** card without anyone asking for it.
-- **What counts as a match:** the whole title from the file name, as consecutive words in one sentence. Case, spacing and punctuation don't matter, and a spoken extension ("dot csv") counts.
-- **Short, generic titles** such as "Meeting notes" only count with their extension said aloud.
-- **Several files with the same title:** the card lists them and you pick one. Nothing is opened for you.
-- **No card is offered when:**
-  - the same unchanged file is named again
-  - the sentence says the file is deleted, missing or not relevant
-  - a different extension is named
-  - the line is an explicit request, which the request pathway handles instead
-- **Limits:** it only sees files in the indexed folders and never reads, opens, shares or changes them. It is separate from the explicit request pathway and its same-clause rule.
+## Using it
 
-**Google Drive (off by default; Phase 2 milestone 1).** This shows file cards for Drive files you pick, nothing else.
-- **Connecting:** choose tray > **Choose Google Drive files...**. Your browser opens Google's own consent and file-picker page, which uses Google's desktop Picker and the `drive.file` scope only. Pick one or more files and you're back in Watchdog.
-- **What it reads:** only the names, types, dates and links of those files. It never reads their contents, never lists or searches your Drive, never writes, and never sends anything to Gemini.
-- **Adding more files:** run **Choose Google Drive files...** again.
-- **Files only:** folders can't be picked.
-- **Storage:** the sign-in token is encrypted for your Windows user in `%LOCALAPPDATA%\clcx\google-token.bin`.
-- **Turning it off:** tray > **Disconnect Google Drive** revokes access and deletes the token and the file list. `trial.ps1 -GoogleDrive off -Restart` turns the feature off.
-- **For developers only:** the app needs one Desktop OAuth client id in `google-oauth.local.json` (template: `google-oauth.example.json`). Users never create a Google Cloud project or client.
-If the companion is closed or Gemini Nano is unavailable, the popup says so and the helper uses a deterministic rules classifier instead. Its cards are labelled **rules fallback**, never on-device.
+1. Press **Ctrl+Alt+M**. A small popup shows **REC**, a timer and a pairing code. The popup is hidden from screen sharing.
+2. Click **Companion**. Chrome opens `http://localhost:47613/` in the companion profile. Type the 6-digit code and click **Pair and start on-device model**. The first time, Chrome downloads Gemini Nano. Leave the tab open.
+3. Talk. A request such as "Could you pull up the Q3 budget report?" gets a **FILE** card within about one 15-second chunk. Click the name to open the file, or **folder** to show it in Explorer.
+4. Optional: tick **Cloud search** for this meeting. Your own clear question for public information then runs one grounded search. If another participant asks, the popup says nothing was sent.
+5. Press **Ctrl+Alt+M** or **Stop**. The transcript is saved as `.txt` and `.md` in the transcript folder (default `D:\AI\WatchdogPrivate\Transcripts`).
 
-### Rollback
+A reproducible run without a microphone: `pwsh -File trial.ps1 -Transcriber synthetic -Fixture demo\demo-meeting.txt -Restart`. This plays a labelled synthetic transcript through the same pipeline, including on-device classification.
+
+## Demo
+
+- [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md): the 3-minute video script and the exact recording sequence.
+- [docs/DEMO.md](docs/DEMO.md): a step-by-step walkthrough of every feature, including the labelled **MOCK** Google test server (`demo/mock-google.ps1`) for showing Drive, Docs, Sheets and Slides without a Google account.
+
+## Testing
+
+All automated tests use synthetic data and local fakes. They make no Google, Firebase, Claude or Groq call. Full instructions and the latest results are in [docs/TESTING.md](docs/TESTING.md).
 
 ```powershell
-pwsh -File D:\supporter\trial.ps1 -Disable -Restart
+pwsh -NoProfile -File tests\build.tests.ps1            # helper + C# compile together
+pwsh -NoProfile -File tests\trial-core.tests.ps1       # index, policy, fallback, transcript, bridge
+pwsh -NoProfile -File tests\security.tests.ps1         # hardening regression tests
+pwsh -NoProfile -File tests\release-blockers.tests.ps1 # independent-audit release blockers
+pwsh -NoProfile -File tests\google-drive.tests.ps1     # OAuth, Picker redirect, Drive metadata (fake Google)
+pwsh -NoProfile -File tests\workspace.tests.ps1        # Docs, Sheets, Slides reader (fake Google)
+pwsh -NoProfile -File tests\demo-mock.tests.ps1        # MOCK Google demo server end to end
+cd companion; npm test; cd ..                          # classifier schema, network guard, aligner, web search
+pwsh -NoProfile -File tests\browser.e2e.ps1            # real Chrome: companion page and teleprompter
 ```
 
-Everything returns to the classic helper. You can also delete `%LOCALAPPDATA%\clcx\trial.json`.
+## Privacy and security
 
-### Tests
+- Meeting audio is transcribed on the PC. Groq is used only if you pick it explicitly with `-Transcriber groq`, and there is never a silent cloud fallback.
+- Meeting lines are classified only on device. A network guard blocks any cloud Gemini request except the one approved search.
+- Cloud search is off by default per meeting. It requires your own voice and sends only a short query (at most 80 characters). Consent is re-checked at send time, and there are at most 5 searches per meeting.
+- The local bridge accepts only `localhost` hosts, its own origin, a one-time pairing code with lockout, and a 256-bit bearer token.
+- File cards open only plain document and image types. Anything else is shown in its folder.
+- Google: `drive.file` scope only, picked files only, read-only API allowlist, DPAPI-encrypted token, and account binding that fails closed. Disconnect reports whether Google confirmed the revocation.
+- Transcripts, recordings, tokens and local configs are gitignored, and the full Git history was scanned (see [docs/RELEASE_AUDIT.md](docs/RELEASE_AUDIT.md)).
 
-```powershell
-pwsh -NoProfile -File tests\trial-core.tests.ps1     # index, policy, fallback, transcript, bridge
-pwsh -NoProfile -File tests\build.tests.ps1          # helper + trial C# compile together
-cd companion; npm test; cd ..                        # aligner, intent parsing/schema, grounding
-pwsh -NoProfile -File tests\browser.e2e.ps1          # real Chrome: companion page, ON_DEVICE_UNAVAILABLE, teleprompter
-pwsh -NoProfile -File tests\whisper-bench.ps1        # local Whisper speed/accuracy on synthetic speech
-pwsh -NoProfile -File tests\trial-e2e.ps1            # running helper, synthetic transcriber: Ctrl+Alt+M to transcript
-pwsh -NoProfile -File tests\live-local-asr.ps1       # running helper, local transcriber: plays speech aloud for about 1 min
-pwsh -NoProfile -File tests\e2e.ps1 -Text 'cl Reply with exactly the word: mango'   # Ctrl+Alt+C (calls Claude)
-```
+Security reviews: [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md), which covers the project's own audit and the status of every finding of the independent audit.
 
-## Running the helper
+## Status and known limitations
 
-- Runs hidden at login via the Task Scheduler task `clcx helper` (tray icon; right-click > Exit / Open log). Set it up once with `pwsh -File D:\supporter\install-autostart.ps1`.
-- Start manually: `Start-ScheduledTask 'clcx helper'`, or `pwsh -File D:\supporter\clcx.ps1`. Only one copy ever runs. `trial.ps1 -Restart` restarts it.
-- Stop launching at login: `Unregister-ScheduledTask -TaskName 'clcx helper' -Confirm:$false`.
-- Log: `%LOCALAPPDATA%\clcx\clcx.log`. Meeting text is not logged in Trial mode unless `logPrivateText` is set in `trial.json`.
+| Area | Status |
+|---|---|
+| On-device classification with Firebase AI Logic (`ONLY_ON_DEVICE`, Gemini Nano in Chrome) | **Verified live** on the author's PC (Nov 23, 2026): median about 3.2 s per line, cold start about 23 s, no network requests. |
+| Local transcription, file cards, transcript export, teleprompter, rules fallback | Verified on the author's PC with synthetic speech and files. |
+| Cloud search (`ONLY_IN_CLOUD` + Google Search grounding + App Check) | Implemented and tested against mocks and the real SDK's failure paths. **Not yet run live** (it needs the App Check setup in the operator checklist). The default model name in the companion must be checked against Firebase's current model list. |
+| Google Drive, Docs, Sheets, Slides | Implemented and tested **against a fake Google server only**. **Not yet verified with a live Google account.** The demo uses a labelled MOCK server. |
+| Platform | Windows only (WASAPI audio, WinForms popup, DPAPI). The companion needs desktop Chrome with Gemini Nano. |
+| Performance | Gemini Nano uses several GB of RAM in Chrome. On a loaded PC a card can take 15 to 30 s after the request. |
+| Security | The independent audit's release blockers F1 to F5 are fixed with regression tests. The remaining Low and informational findings and the folder-permission note (F7) are documented as known limitations in [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md). There is no signed installer. |
+| Recording consent | The app does not notify other participants that it records. Check the rules that apply to you before using it in a real meeting. |
 
-Third-party code and licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## License
+
+[Apache License 2.0](LICENSE). Third-party components and adapted code are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [NOTICE](NOTICE).

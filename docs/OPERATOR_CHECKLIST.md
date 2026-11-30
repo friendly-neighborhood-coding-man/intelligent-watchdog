@@ -1,79 +1,46 @@
-# Operator checklist: the manual actions still needed, in order
+# Operator checklist: live Firebase and Google (shortest path)
 
-Everything else is done and tested locally (mocked where Google or Firebase would be needed). Each step says what it unblocks.
+Use synthetic data and a **test** Google account only. Stay on the free tier. Keep filled-in configs, the App Check debug token and the OAuth secret out of Git, chat and the video. Replace `<project-id>` with your Firebase project id. **A** is required. **B** and **C** are optional: if one is blocked, the demo shows the honest fallback (failure note, or MOCK).
 
-## 1. Review and decide on the local branches (nothing is pushed)
+## A. On-device inference (required, about 10 min)
 
-| Branch | Head | Contents |
-|---|---|---|
-| `security/hardening` | `e8df118` | Security fixes and `docs/SECURITY_AUDIT.md`. Branched from `candidate/drive-native-picker` (`a1bdc50`). |
-| `feature/workspace-readonly` | latest | Built on the security branch: read-only Docs, Sheets and Slides, the read viewer, the privacy panel, the demo. |
-| `candidate/drive-native-picker` | `a1bdc50` | Single Desktop client with Google's desktop Picker. Unchanged. |
-| `baseline/drive-m1-two-clients` | `4e510e5` | Earlier two-client design. Unchanged. |
-
-Tell me which to push, and where. No merges or pushes happen without your OK.
-
-## 2. Google Cloud Console (unblocks live Drive, Docs, Sheets and Slides)
-
-Use one project; the project behind Firebase `intelligent-watchdog` is fine. No billing.
-
-1. **Enable APIs** ([API Library](https://console.cloud.google.com/apis/library)):
-   - **Google Drive API**
-   - **Google Picker API** ([desktop Picker guide](https://developers.google.com/workspace/drive/picker/guides/desktop-mobile-picker))
-   - **Google Docs API**
-   - **Google Sheets API**
-   - **Google Slides API**
-2. **Google Auth Platform** ([configure consent](https://developers.google.com/workspace/guides/configure-oauth-consent)):
-   - Audience **External**, publishing status **Testing**.
-   - Add yourself as a **test user**.
-   - Under Data access, add **only** `https://www.googleapis.com/auth/drive.file`. Docs, Sheets and Slides need no other scope: Google's API reference lists `drive.file` for `documents.get`, `spreadsheets.get`, `values.get` and `presentations.get`.
-3. **Clients:**
-   - Create **one** OAuth client of type **Desktop app** ([native apps](https://developers.google.com/identity/protocols/oauth2/native-app)).
-   - Leave **"Use this client for an AI-powered agent" unticked**. This can't be changed later.
-   - You need no API key and no Web client.
-
-## 3. Local configuration
-
-```powershell
-Copy-Item D:\supporter\google-oauth.example.json D:\supporter\google-oauth.local.json
-```
-
-Fill in `clientId` and `clientSecret` from the Desktop client. The file is gitignored. Then:
-
-```powershell
-pwsh -File D:\supporter\trial.ps1 -GoogleDrive on -GoogleConfig default -Restart
-```
-
-## 4. Live checks (test account, synthetic files only; tell me when you're ready and I'll guide or log them)
-
-Create 3 synthetic files in a "Watchdog test" folder of your test account: a Doc, a Sheet and a Slides deck.
-
-1. Choose tray > **Choose Google Drive files...**, pick the 3 files, and confirm a card for each. In the log, confirm Google returned the state check together with the picked ids; the log shows counts only.
-2. Click **read** on each card. For the Sheet, read a range such as `Sheet1!A1:C3`.
-3. Pick one more file in a second run, and confirm the first 3 still work.
-4. Cancel on Google's page, and confirm "cancelled; nothing was shared".
-5. Remove the app's access under Google Account > Security > Third-party connections, then use the app. Confirm the cards disappear and a reconnect is asked for.
-6. Optional: sign in with a second Google account, and confirm the first account's files are removed.
-
-## 5. Firebase cloud search (optional; unblocks a successful cloud search)
-
-1. Firebase console > AI Logic: enable the **Gemini Developer API**, which needs no billing.
-2. Confirm a current model that supports Google Search grounding, and type it into the companion's model field. The default `gemini-3.6-flash` is unverified.
-3. App Check:
-   - Create a **reCAPTCHA Enterprise** key, and put `recaptchaEnterpriseSiteKey` in `companion/firebase-config.local.json`.
-   - Add `"appCheckDebug": true` for localhost. Don't add localhost to reCAPTCHA.
-4. Run one search and register the debug token printed in the companion tab's console under App Check > Manage debug tokens. Keep that token private.
-
-## 6. Human checks
-
-1. **Teleprompter:**
+1. [Project settings > Your apps](https://console.firebase.google.com/project/<project-id>/settings/general): copy the web app config. Then on [AI Logic](https://console.firebase.google.com/project/<project-id>/ailogic), click **Get started** and choose **Gemini Developer API** (no billing).
+2. Put the config into the gitignored local file and build the companion:
    ```powershell
-   $env:SPOKEN = '0,1,3,4,5'; pwsh -NoProfile -File D:\supporter\tests\live-voice.ps1
+   cd D:\supporter; Copy-Item companion\firebase-config.example.json companion\firebase-config.local.json; notepad companion\firebase-config.local.json
+   cd companion; npm ci; npm run build; cd ..
+   pwsh -File trial.ps1 -Enable -Folder D:\supporter\demo-files -ChromeProfile D:\AI\chrome-companion -Transcriber synthetic -Fixture D:\supporter\demo\demo-meeting.txt -Restart
    ```
-   Read the script aloud and **skip paragraph 3**.
-2. **Look at the cards:**
-   - the "mentioned" and "N files named…" cards (implicit references, `trial.ps1 -ImplicitFiles on -Restart`)
-   - the read viewer and the privacy panel
+3. Press **Ctrl+Alt+M**, click **Companion**, type the code, then click **Pair and start on-device model**.
+   **Expect:** `On-device model ready (init ... ms ...)` in the companion log. If it is not ready, check that `chrome://on-device-internals` shows the model as Ready (it needs about 20 GB free on D:).
+4. Press **Ctrl+Alt+M** twice (stop, then start), so the whole script runs paired.
+   **Expect:** `[Them] LOCAL_FILE_SEARCH by Gemini Nano on device ... -> allowed` and a FILE card for `Q3 Budget Report.csv` that is not labelled rules fallback. DevTools > Network shows no `googleapis` request during classification.
 
-   Then decide whether implicit references should be on by default.
-3. **Folders:** approve any real folders to index. Today only `D:\supporter\demo-files` is indexed.
+## B. Cloud search with App Check (optional, about 10 min)
+
+1. [reCAPTCHA keys](https://console.cloud.google.com/security/recaptcha): create a **website** key (don't add localhost). In [App Check](https://console.firebase.google.com/project/<project-id>/appcheck), register the web app with **reCAPTCHA Enterprise** and that key. Leave enforcement off.
+2. In `companion\firebase-config.local.json`, set `"recaptchaEnterpriseSiteKey": "<key>"` and `"appCheckDebug": true`.
+3. In the companion's **Web model** field, type a current model that supports Google Search grounding ([model list](https://firebase.google.com/docs/ai-logic/models)). The default `gemini-3.6-flash` is unverified.
+4. Run the demo meeting with **Cloud search** ticked. At the line "[Me] Can I check the latest IEA electricity forecast?", copy the **App Check debug token** from the DevTools Console. Add it under App Check > Apps > **Manage debug tokens**.
+5. Run it again. **Expect:** for "[Them] Can you look up...", `held back: web_needs_your_voice`, and nothing is sent. For the "[Me]" line, *Web result: grounded in N source(s)* in the companion, and a WEB card in the popup.
+
+## C. Google Drive, Docs, Sheets, Slides (optional, about 15 min)
+
+1. Enable the [Drive](https://console.cloud.google.com/apis/library/drive.googleapis.com), [Picker](https://console.cloud.google.com/apis/library/picker.googleapis.com), [Docs](https://console.cloud.google.com/apis/library/docs.googleapis.com), [Sheets](https://console.cloud.google.com/apis/library/sheets.googleapis.com) and [Slides](https://console.cloud.google.com/apis/library/slides.googleapis.com) APIs.
+2. [Google Auth Platform](https://console.cloud.google.com/auth/overview):
+   - Branding: app name and support email.
+   - [Audience](https://console.cloud.google.com/auth/audience): **External**, **Testing**, and add the test account as a test user.
+   - [Data access](https://console.cloud.google.com/auth/scopes): only `https://www.googleapis.com/auth/drive.file`.
+   - [Clients](https://console.cloud.google.com/auth/clients): one **Desktop app** client. Leave the "AI-powered agent" box **unticked**.
+3. In the test account, create the 3 files from [`demo/google-test-files.md`](../demo/google-test-files.md).
+4. Configure and restart:
+   ```powershell
+   cd D:\supporter; Copy-Item google-oauth.example.json google-oauth.local.json; notepad google-oauth.local.json   # clientId, clientSecret
+   pwsh -File trial.ps1 -GoogleDrive on -GoogleConfig default -Restart
+   ```
+5. Tray > **Choose Google Drive files...**, sign in with the test account, and pick the 3 files.
+   **Expect:** the browser says "Done: 3 file(s) shared..." and the log has `google: 3 file(s) picked, 3 new`. If the sign-in is refused with a message, note it: the desktop Picker's `state` and the `about.get` account check are the two unverified points, and both fail safe.
+6. Type `Q4 launch plan` in the popup, then click **read**.
+   **Expect:** a Google Drive card (not MOCK), and a read-only viewer "Google Docs (live from your Google account)".
+
+Results to note for the Devpost form: A4 (pass or fail), B5, and C5 or C6, each with the date.

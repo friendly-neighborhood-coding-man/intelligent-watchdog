@@ -90,7 +90,9 @@ namespace Watchdog
 
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000; return cp; } } // WS_EX_NOACTIVATE
-        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); try { SetWindowDisplayAffinity(Handle, 0x11); } catch { } }
+        // Hidden from screen sharing and capture by default. Recording a demo video needs it visible: trial.ps1 -ScreenCapture on.
+        public static bool AllowScreenCapture;
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); if (!AllowScreenCapture) try { SetWindowDisplayAffinity(Handle, 0x11); } catch { } }
         public new void Close() { closingForReal = true; base.Close(); }
 
         public bool CloudOn { get { return cloud.Checked; } }

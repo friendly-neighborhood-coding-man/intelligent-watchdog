@@ -230,7 +230,7 @@ async function runLoop(onDevice) {
       let d;
       try { d = await api('/api/classification', { eventId: ev.id, source: 'on_device', latencyMs: c.ms, result: c.raw }); }
       catch (e) { log('Event ' + ev.id + ': helper refused (' + e.message + ')', 'bad'); continue; }
-      const label = `#${ev.id} ${c.action}${c.ok ? '' : ' (malformed)'} in ${c.ms} ms -> ${d.allowed ? 'allowed' : 'held back: ' + d.reason}`;
+      const label = `#${ev.id} [${ev.speaker || '?'}] ${c.action}${c.ok ? '' : ' (malformed)'} by Gemini Nano on device in ${c.ms} ms -> ${d.allowed ? 'allowed' : 'held back: ' + d.reason}`;
       log(label, d.allowed ? 'ok' : c.action === 'NO_ACTION' ? 'quiet' : 'warn');
       if (d.allowed && d.action === 'WEB_SEARCH' && state.cloudEnabled) webSearch(ev.id, d.query);
     }

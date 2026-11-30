@@ -1590,6 +1590,8 @@ if ($Trial) {
     if ($null -ne $Trial.sameClauseRule) { $h.Policy.SameClauseRule = [bool]$Trial.sameClauseRule }
     # Implicit file references (a file named exactly in the meeting gets a card without a request): off unless "implicitFileRefs": true.
     $h.ImplicitFileRefs = [bool]$Trial.implicitFileRefs
+    # The popup is hidden from screen sharing unless "screenCapture": true (trial.ps1 -ScreenCapture on), for recording a demo.
+    [Watchdog.TrialPanel]::AllowScreenCapture = [bool]$Trial.screenCapture
     if ($Trial.chromeProfile) {
         $h.ChromeProfile = [Environment]::ExpandEnvironmentVariables([string]$Trial.chromeProfile)
         $h.ChromeExe = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1

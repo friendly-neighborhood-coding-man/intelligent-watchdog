@@ -1,0 +1,11 @@
+Intelligent Watchdog (Meeting Supporter)
+Copyright 2026 Eric Lee Kim
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes code adapted from promptme-ai (https://github.com/larsbaunwall/promptme-ai),
+copyright Lars Baunwall and contributors, licensed under the Apache License, Version 2.0
+(see licenses/Apache-2.0-promptme-ai.txt). The adapted code is in companion/src/align.js
+and companion/src/teleprompter.js; the changes are described in those files' headers.
+
+Other third-party components are listed in THIRD_PARTY_NOTICES.md.

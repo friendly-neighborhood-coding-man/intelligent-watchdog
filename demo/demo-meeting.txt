@@ -1,0 +1,16 @@
+# Synthetic meeting for the 3-minute Watchdog demo video. Fictional; no real people, companies or data.
+# Play it with: pwsh -File trial.ps1 -Transcriber synthetic -Fixture demo\demo-meeting.txt -Restart
+# Format: [m:ss] Me|Them: text     (Me = the user's microphone, Them = the other participants)
+# Every line still goes through the real pipeline: Firebase AI Logic on-device classification (Gemini Nano in Chrome)
+# when the companion is paired, then the deterministic policy, then the local index or the approved cloud search.
+[0:02] Them: Good morning, everyone. Thanks for joining the quarterly review.
+[0:08] Me: Morning. Let's start with the numbers.
+[0:14] Them: Could you pull up the Q3 budget report?
+[0:24] Me: Sure, it's on screen now. Revenue came in a little above plan.
+[0:32] Them: Where did we save the client kickoff presentation from Friday?
+[0:42] Me: It's in the decks folder, I'll share it after this.
+[0:50] Them: Can you look up the latest IEA electricity forecast for us?
+[1:00] Me: Can I check the latest IEA electricity forecast?
+[1:12] Them: Great. Could you also open the Q4 launch plan?
+[1:22] Me: Opening it now.
+[1:28] Them: Thanks. Let's wrap up and follow up by email.

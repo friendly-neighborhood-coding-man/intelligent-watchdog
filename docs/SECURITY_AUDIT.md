@@ -82,3 +82,40 @@
 - `tests/trial-core.tests.ps1`: 137/137.
 - `tests/build.tests.ps1`: PASS.
 - `tests/browser.e2e.ps1`: 2/2.
+
+---
+
+# Independent audit of `8a286b7` and the status of each finding (Nov 30, 2026)
+
+An independent audit reviewed commit `8a286b7`. It found **1 High, 6 Medium, 10 Low and 4 informational** findings. It also reported three claims in this document that did not hold:
+- file symlinks were still indexed on a full rescan (F13, now fixed);
+- the network-guard test runs the SDK's Node build, not the browser build (F16, open);
+- the consent wording "names and dates only" was out of date (F18, fixed).
+
+The release-blocking findings were fixed on `release/hackathon-rc` in commit `70bb3de`, with regression tests in `tests/release-blockers.tests.ps1`. After that, security work was **frozen for the hackathon at the owner's request**. The remaining findings are listed below as known limitations. None is hidden or downgraded.
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| F1 | High | Classic meeting mode gave the Claude CLI `Read` and `WebFetch` on meeting speech. | **Fixed:** no WebFetch; Read scoped to the meeting folder; `--permission-mode dontAsk`; the transcript is wrapped as untrusted data. Tested by argument checks; not run against the live CLI. Classic mode is not part of the hackathon entry. |
+| F2 | Medium | The file-card open check was a blocklist. | **Fixed:** an allowlist (pdf, docx, xlsx, pptx, txt, md, csv, tsv, png, jpg, jpeg, gif, bmp, webp); trailing dots and spaces, alternate streams and unknown types are refused. All 33 audit extensions are tested. |
+| F3 | Medium | Another participant's speech could trigger a cloud search. | **Fixed (owner accepted):** only the user's own voice ("Me", taken from the audio channel and never from the model) can start a search, and every query word must be in that line. |
+| F4 | Medium | Google account switching could leave one account's picks. | **Fixed:** fails closed when the account cannot be identified or the marker is unreadable; another account's replaced token is revoked. |
+| F5 | Medium | Disconnect was not truthful or final. | **Fixed:** it reports whether Google confirmed the revocation, cancels an open sign-in and discards a late code. |
+| F6 | Medium | Classic mode left recordings behind and logged content. | **Fixed:** temp audio and screenshots are deleted on abort and purged at the next start; selected text and answers are no longer logged. |
+| F7 | Medium (hypothesis) | Code and transcripts are outside the user profile. | **Known limitation:** checked read-only. On this PC, Authenticated Users have Modify access (see `RELEASE_AUDIT.md`). It matters only on shared PCs. |
+| F8 | Low | `firebase-config.json` is served without pairing. | Known limitation. A web page can't read it (Origin and CORS); a local process can. Don't ship a debug token in a distributed build. |
+| F9 | Low | A repeated manual Find reset the cloud search cap. | **Fixed** (`ForgetQueries`). |
+| F10 | Low | Meeting lines were readable from the bridge after stop. | **Fixed** (the recent buffer is cleared). |
+| F11 | Low | Consent was re-checked before App Check setup, not right before the send; approvals never expire. | Known limitation. |
+| F12 | Low | Gaps in the Google API gate: unanchored regexes, redirects, loopback exemption, `includeGridData`, endpoint hosts. | Known limitation. No current caller builds such a URL. |
+| F13 | Low | File symlinks were indexed on a full rescan. | **Fixed** (a ReparsePoint check in `Enumerate`). |
+| F14 | Low | An empty scope in the token response was accepted. | **Fixed** (the grant must be exactly `drive.file`). |
+| F15 | Low | The pairing code is logged; the bearer token is reachable from the page's debug global. | Known limitation. |
+| F16 | Low | The network guard matches by string prefix and covers only `fetch`; its test uses the Node SDK build. | Known limitation. There is no present bypass, because the bundle and the SDK use neither form. |
+| F17 | Low | One wrong-state request ends a sign-in. | Known limitation (fails safe). |
+| F18 | Info | Consent wording did not match the content reader. | **Fixed:** the texts now say a document's text is read only when the user clicks read. |
+| F19 | Info | The transcript opens at stop; participants get no recording notice. | Known limitation (a product and legal decision, see the README). |
+| F20 | Info | Supply chain and packaging: no signed installer; native binaries are not verified at run time; Firestore advisory in the dependency tree. | Known limitation. This is an experimental build, not a distributed release. |
+| F21 | Info | Web card links are opened with only a scheme check. | Known limitation. |
+
+Test results at the release candidate are in `docs/TESTING.md`.

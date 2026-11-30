@@ -63,7 +63,7 @@ pwsh -NoProfile -File D:\supporter\demo\mock-google.ps1 -Stop
 ## 5. Cloud search: approval and failure handling (real code path, no paid call)
 
 1. Without consent, with **Cloud search** unticked, say *"Can we find the latest IEA electricity forecast?"* The popup notes "Web lookup possible; turn on Cloud search to allow it." Nothing leaves the PC.
-2. With consent, tick **Cloud search** and ask again. The helper approves the short query and re-checks consent at send time.
+2. With consent, tick **Cloud search** and ask again **in your own voice** (the "Me" microphone channel). The helper approves the short query and re-checks consent at send time. If another participant ("Them") asks, the popup says nothing was sent: only the user's own question can start a cloud search.
    - Firebase App Check isn't configured yet, so the popup shows **"Cloud search failed: App Check is not configured…"**. This is the real failure handling.
    - No answer or citation is invented, and the network guard lets at most the one approved request through.
 

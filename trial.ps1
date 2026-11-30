@@ -8,6 +8,8 @@ param(
     [switch]$Enable, [switch]$Disable, [switch]$Status,
     [string[]]$Folder, [ValidateSet('local', 'synthetic', 'groq')][string]$Transcriber,
     [string]$Model, [int]$ChunkSec, [double]$SyntheticSpeed, [switch]$Restart,
+    [string]$Fixture,
+    [ValidateSet('on', 'off')][string]$ScreenCapture,  # popup visible to screen capture, for recording a demo (default off: hidden from screen sharing)        # synthetic transcriber script, e.g. demo\demo-meeting.txt ('default' = tests\fixtures\synthetic-meeting.txt)
     [string]$ChromeProfile,  # e.g. D:\AI\chrome-companion; "default" = your normal Chrome
     [string]$TranscriptDir,  # Trial transcripts; default D:\AI\WatchdogPrivate\Transcripts (keep it out of synced folders)
     [ValidateSet('on', 'off')][string]$OpenTranscript,  # open the transcript when a meeting stops (default on)
@@ -36,6 +38,8 @@ if ($Transcriber) { $cfg.transcriber = $Transcriber }
 if ($Model) { $cfg.whisperModel = $Model }
 if ($ChunkSec) { $cfg.chunkSec = $ChunkSec }
 if ($SyntheticSpeed) { $cfg.syntheticSpeed = $SyntheticSpeed }
+if ($ScreenCapture) { $cfg.screenCapture = ($ScreenCapture -eq 'on') }
+if ($Fixture) { if ($Fixture -eq 'default') { $cfg.Remove('syntheticFixture') } else { $cfg.syntheticFixture = (Resolve-Path $Fixture).Path } }
 if ($TranscriptDir) { $cfg.transcriptDir = $TranscriptDir }
 if ($OpenTranscript) { $cfg.openTranscriptOnStop = ($OpenTranscript -eq 'on') }
 if ($SameClause) { $cfg.sameClauseRule = ($SameClause -eq 'on') }
@@ -43,7 +47,7 @@ if ($ImplicitFiles) { $cfg.implicitFileRefs = ($ImplicitFiles -eq 'on') }
 if ($GoogleDrive) { $cfg.googleDrive = ($GoogleDrive -eq 'on') }
 if ($GoogleConfig) { if ($GoogleConfig -eq 'default') { $cfg.Remove('googleConfig') } else { $cfg.googleConfig = (Resolve-Path $GoogleConfig).Path } }
 if ($ChromeProfile) { if ($ChromeProfile -eq 'default') { $cfg.Remove('chromeProfile') } else { $cfg.chromeProfile = $ChromeProfile } }
-if ($Enable -or $Disable -or $Folder -or $Transcriber -or $Model -or $ChunkSec -or $SyntheticSpeed -or $ChromeProfile -or $TranscriptDir -or $OpenTranscript -or $SameClause -or $ImplicitFiles -or $GoogleDrive -or $GoogleConfig) {
+if ($Enable -or $Disable -or $Folder -or $Transcriber -or $Model -or $ChunkSec -or $SyntheticSpeed -or $Fixture -or $ScreenCapture -or $ChromeProfile -or $TranscriptDir -or $OpenTranscript -or $SameClause -or $ImplicitFiles -or $GoogleDrive -or $GoogleConfig) {
     $cfg | ConvertTo-Json -Depth 4 | Set-Content $cfgPath -Encoding utf8
     Write-Host "Saved $cfgPath"
 }
@@ -57,6 +61,7 @@ $companion = Join-Path $PSScriptRoot 'companion'
     Transcriber       = $cfg.transcriber
     SameClauseRule    = if ($cfg.sameClauseRule -eq $false) { 'off (rollback)' } else { 'on (default)' }
     ImplicitFileRefs  = if ($cfg.implicitFileRefs) { 'on' } else { 'off (default)' }
+    ScreenCapture     = if ($cfg.screenCapture) { 'on: popup VISIBLE to screen sharing and recording' } else { 'off (default): popup hidden from screen sharing' }
     GoogleDrive       = if ($cfg.googleDrive) { 'on' + $(if (Test-Path $(if ($cfg.googleConfig) { $cfg.googleConfig } else { "$PSScriptRoot\google-oauth.local.json" })) { ' (google-oauth.local.json ok, gitignored)' } else { ' but google-oauth.local.json is MISSING' }) + $(if (Test-Path "$dataDir\google-token.bin") { ', connected' } else { ', not connected' }) } else { 'off (default)' }
     FfmpegWhisper     = if ($hasFilter) { "ok ($ff)" } else { 'MISSING: install an ffmpeg build with the whisper filter' }
     WhisperModel      = if (Test-Path $model) { "ok ($model)" } else { "MISSING: $model" }

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Meeting Supporter Trial V0.1 Chrome companion: Firebase AI Logic on-device intent classification and teleprompter",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "build": "esbuild src/companion.js src/teleprompter.js --bundle --format=esm --target=chrome130 --outdir=dist --legal-comments=linked",
