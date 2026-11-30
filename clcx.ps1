@@ -210,6 +210,9 @@ public class ClcxHelper : NativeWindow, IDisposable
     public void OpenCompanion()
     {
         if (Bridge == null) { Notify("The companion bridge is not running; see the log.", ToolTipIcon.Error); return; }
+        // A paired companion that is still polling must not get a second tab: a second pairing takes the bridge over
+        // from the working tab and starts a competing Gemini Nano session (the popup then flips to offline).
+        if (Bridge.Paired && Bridge.Connected) { Notify("The companion is already connected. Switch to its Chrome window (Intelligent Watchdog companion)."); if (meeting != null) meeting.ClassifierChanged(); return; }
         OpenInBrowser(Bridge.Url);
         if (!Bridge.Connected) Notify("Companion pairing code: " + Bridge.PairCode + "  (type it in the page, then click Start)");
         if (meeting != null) meeting.ShowPairCode();

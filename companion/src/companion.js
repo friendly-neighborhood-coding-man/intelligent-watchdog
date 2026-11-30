@@ -94,6 +94,7 @@ function setPhase(p) { state.phase = p; document.body.dataset.companion = p; }
 
 // Requires the user's click (Chrome only starts a model download from a user gesture).
 async function start() {
+  if (otherActive) { log('Not pairing: another companion tab is already active. Use that tab.', 'warn'); return; }
   $('start').disabled = true;
   setPhase('starting'); state.stages = []; state.failure = null;
   const t0 = performance.now();
@@ -257,12 +258,28 @@ async function webSearch(eventId, query) {
 
 installNetGuard(globalThis, (m, c) => log(m, c));   // before any Firebase object exists
 
+// One companion per Chrome profile. A second companion tab that pairs takes the helper's single pairing over (the
+// first tab's token stops working) and starts a second Gemini Nano session that competes for memory, which is what
+// made the popup flip between ready and offline. A new tab asks the others first and stays passive if one is active.
+const tabs = ('BroadcastChannel' in self) ? new BroadcastChannel('watchdog-companion') : null;
+let otherActive = false;
+if (tabs) tabs.onmessage = (m) => {
+  if (m.data === 'who-is-active' && (state.token || state.running)) tabs.postMessage('active');
+  if (m.data === 'active' && !state.token) {
+    otherActive = true;
+    $('start').disabled = true;
+    setBadge('bridge', 'another companion tab is active', 'warn');
+    log('Another companion tab in this Chrome window is already paired. Use that tab and close this one.', 'warn');
+  }
+};
+
 window.addEventListener('DOMContentLoaded', async () => {
+  if (tabs) tabs.postMessage('who-is-active');
   $('start').addEventListener('click', start);
   $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
   $('webmodel').value = localStorage.getItem('webModel') || 'gemini-3.8-flash';
   $('webmodel').addEventListener('change', () => localStorage.setItem('webModel', $('webmodel').value.trim()));
-  try { await api('/api/health'); setBadge('bridge', 'not paired', 'warn'); } catch { setBadge('bridge', 'helper unreachable', 'bad'); }
+  try { await api('/api/health'); if (!otherActive) setBadge('bridge', 'not paired', 'warn'); } catch { setBadge('bridge', 'helper unreachable', 'bad'); }
   await refreshAvailability();
   setPhase('idle');
   window.__companion = { state, classify, availability, diag: () => ({ preflight: PREFLIGHT, phase: state.phase, stage: state.stage, stages: state.stages, failure: state.failure, paired: !!state.token }) };   // tests + DevTools; never the token
