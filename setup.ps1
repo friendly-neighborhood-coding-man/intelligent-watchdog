@@ -4,10 +4,10 @@
 #   %LOCALAPPDATA%\clcx\trial.json                     settings
 #   %LOCALAPPDATA%\IntelligentWatchdog\chrome-profile  the companion's Chrome profile (Gemini Nano downloads here)
 #   %LOCALAPPDATA%\IntelligentWatchdog\Transcripts     meeting transcripts
-param([switch]$CheckOnly, [switch]$NoPrompt)
+param([switch]$CheckOnly, [switch]$NoPrompt, [string]$DataDir = (Join-Path $env:LOCALAPPDATA 'IntelligentWatchdog'))   # -DataDir D:\Watchdog puts the Chrome profile (Gemini Nano) and transcripts on another drive
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$home2 = Join-Path $env:LOCALAPPDATA 'IntelligentWatchdog'
+$home2 = $DataDir
 $ok = { param($t) Write-Host "  OK    $t" -ForegroundColor Green }
 $need = { param($t) Write-Host "  NEED  $t" -ForegroundColor Yellow }
 $info = { param($t) Write-Host "        $t" -ForegroundColor DarkGray }
@@ -25,9 +25,9 @@ if (Test-Path $dist) { & $ok 'Companion page is built' } else {
     if (Get-Command npm -ErrorAction SilentlyContinue) { & $info 'Building the companion page (npm ci, npm run build)...'; if (-not $CheckOnly) { Push-Location (Join-Path $root 'companion'); npm ci --no-audit --no-fund | Out-Null; npm run build | Out-Null; Pop-Location } }
     if (Test-Path $dist) { & $ok 'Companion page built' } else { & $need 'Companion page: install Node.js 20+, then run setup again'; $problems++ }
 }
-$drive = Split-Path -Qualifier $env:LOCALAPPDATA
+$drive = Split-Path -Qualifier ([IO.Path]::GetFullPath($home2))
 $free = [math]::Round((Get-PSDrive ($drive.TrimEnd(':'))).Free / 1GB)
-if ($free -ge 22) { & $ok "Disk space for Gemini Nano on ${drive} ($free GB free)" } else { & $need "About 22 GB free on $drive for Gemini Nano (now $free GB)"; $problems++ }
+if ($free -ge 22) { & $ok "Disk space for Gemini Nano on ${drive} ($free GB free)" } else { & $need "About 22 GB free on $drive for Gemini Nano (now $free GB). Use another drive: Setup.cmd -DataDir D:\Watchdog"; $problems++ }
 
 # 2. Firebase (needed for the real on-device AI; the rules fallback works without it)
 Write-Host "`nFirebase AI Logic"

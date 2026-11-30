@@ -21,7 +21,7 @@ It also does the following:
 - turns on Meeting Supporter with the synthetic demo meeting;
 - opens `companion\firebase-config.local.json` in Notepad for your Firebase config (next section).
 
-Setup also asks before it downloads anything. To check without changing anything, run `pwsh -File setup.ps1 -CheckOnly`.
+Setup also asks before it downloads anything. To check without changing anything, run `pwsh -File setup.ps1 -CheckOnly`. If drive C: has less than 22 GB free, put the Chrome profile and transcripts on another drive with `Setup.cmd -DataDir D:\Watchdog`.
 
 ### Firebase (needed for the real on-device AI)
 
