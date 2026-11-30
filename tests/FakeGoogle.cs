@@ -31,6 +31,9 @@ public class FakeGoogle : IDisposable
     public string PickedIds = null;
     public string AccountId = "perm-default";   // what about.get returns as user.permissionId      // what the Picker returns in picked_file_ids (comma separated)
     public int TokenCalls, Grants;
+    public int FailAbout;                // the next N about.get calls fail (account cannot be identified)
+    public bool FailRevoke;              // the revoke endpoint answers 503
+    public readonly ConcurrentQueue<string> RevokedTokens = new ConcurrentQueue<string>();
     public readonly ConcurrentDictionary<string, bool> Issued = new ConcurrentDictionary<string, bool>();
 
     public FakeGoogle() : this(0) { }
@@ -144,10 +147,11 @@ public class FakeGoogle : IDisposable
             }
             return Tuple.Create(400, "{\"error\":\"unsupported_grant_type\"}");
         }
-        if (method == "POST" && target == "/revoke") { Revoked = true; return Tuple.Create(200, "{}"); }
+        if (method == "POST" && target == "/revoke") { RevokedTokens.Enqueue(Query(body).GetValueOrDefault("token") ?? ""); if (FailRevoke) return Tuple.Create(503, "{}"); Revoked = true; return Tuple.Create(200, "{}"); }
         if (method == "GET" && target.StartsWith("/drive/v3/about?"))
         {
             if (bearer == null || !bearer.StartsWith("at-")) return Tuple.Create(401, "{\"error\":{\"code\":401}}");
+            if (FailAbout > 0) { FailAbout--; return Tuple.Create(500, "{}"); }
             return Tuple.Create(200, "{\"user\":{\"permissionId\":\"" + AccountId + "\"}}");
         }
         var m = Regex.Match(target, @"^/drive/v3/files/([^?]+)\?(.*)$");

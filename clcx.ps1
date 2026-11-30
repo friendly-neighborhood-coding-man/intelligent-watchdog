@@ -289,7 +289,7 @@ public class ClcxHelper : NativeWindow, IDisposable
     void ConnectDrive()
     {
         if (GAuth == null) return;
-        Notify("Opening Google in your browser: sign in and pick the files Meeting Supporter may see (names and dates only).");
+        Notify("Opening Google in your browser: sign in and pick the files Meeting Supporter may see (names, dates and links; a Doc, Sheet or Slides file's text is read only when you click read on its card).");
         Task.Run(async () =>
         {
             try
@@ -366,9 +366,11 @@ public class ClcxHelper : NativeWindow, IDisposable
         if (GAuth == null) return;
         Task.Run(async () =>
         {
-            await GAuth.DisconnectAsync();
+            bool revoked = await GAuth.DisconnectAsync();
             Drive.Clear();
-            uiCtx.Post(_ => Notify("Google Drive disconnected: access revoked, local token and file list deleted."), null);
+            // F5: say what really happened at Google.
+            uiCtx.Post(_ => Notify(revoked ? "Google Drive disconnected: access revoked at Google, local token and file list deleted."
+                                           : "Google Drive disconnected on this PC (token and file list deleted), but Google did not confirm the revocation. Remove Meeting Supporter's access at myaccount.google.com/connections.", revoked ? ToolTipIcon.Info : ToolTipIcon.Warning), null);
         });
     }
 
@@ -378,6 +380,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         var m = meeting;
         if (m == null) return new Watchdog.Decision { Reason = "no_meeting" };
         Policy.CloudEnabled = m.CloudOn;
+        intent.Speaker = ev.Speaker ?? "";   // from the audio channel, never from the model
         var d = Policy.Evaluate(intent, ev.Text, DateTime.Now);
         if (d.Allowed && d.Action == Watchdog.Actions.File)
         {
@@ -388,6 +391,8 @@ public class ClcxHelper : NativeWindow, IDisposable
         }
         else if (!d.Allowed && d.Reason == "cloud_disabled")
             uiCtx.Post(_ => m.ShowNote("Web lookup possible; turn on Cloud search to allow it."), null);
+        else if (!d.Allowed && d.Reason == "web_needs_your_voice")
+            uiCtx.Post(_ => m.ShowNote("Another participant asked for a web lookup. Nothing was sent; ask it yourself to search."), null);
         return d;
     }
 
@@ -476,6 +481,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         }
         try
         {
+            PurgeStaleMeetingAudio();   // F6: leftovers of a crashed classic meeting (audio, screenshots) go before a new one starts
             meeting = new MeetingAssist(this);
             meeting.Finished = () => { meeting = null; tray.Text = "clcx: ready"; };
             meeting.Start();
@@ -594,7 +600,7 @@ public class ClcxHelper : NativeWindow, IDisposable
         string prompt = m.Groups[2].Value.Trim();
         string who = codex ? "Codex" : "Claude";
         SetBusy(true, who);
-        Log(who + " <- " + prompt.Replace("\r", " ").Replace("\n", " "));
+        Log(who + " <- " + prompt.Length + " chars");   // F6: the selected text is not logged
 
         var ui = SynchronizationContext.Current;
         Task.Run(() =>
@@ -667,9 +673,8 @@ public class ClcxHelper : NativeWindow, IDisposable
     public string RunMeetingClaude(string prompt, string cwd)
     {
         string instr = MeetingInstruction.Replace("{DATE}", DateTime.Now.ToString("yyyy-MM-dd"));
-        var args = "-p --strict-mcp-config --settings \"{\\\"disableAllHooks\\\":true}\" --tools \"Read,WebSearch,WebFetch\" --allowedTools \"Read,WebSearch,WebFetch\" --append-system-prompt \"" + instr.Replace("\"", "\\\"") + "\"";
-        if (!string.IsNullOrEmpty(ClaudeModel)) args += " --model " + ClaudeModel;
-        if (!string.IsNullOrEmpty(MeetingEffort)) args += " --effort " + MeetingEffort;
+        // Release blocker F1: no WebFetch, Read only inside the meeting folder, nothing else approved (see ClassicMeeting).
+        var args = Watchdog.ClassicMeeting.ClaudeArgs(instr, cwd, ClaudeModel, MeetingEffort);
         return Run(ClaudeExe, args, prompt, null, cwd);
     }
 
@@ -971,7 +976,7 @@ public class MeetingAssist
         {
             var i = new Watchdog.Intent { Action = Watchdog.Actions.File, Query = q, Source = "manual" };
             var d = host.Policy.Evaluate(i, q, DateTime.Now);
-            if (!d.Allowed) { if (d.Reason == "duplicate_query") host.Policy.Reset(); d.Query = Watchdog.IntentPolicy.CleanQuery(q); }
+            if (!d.Allowed) { if (d.Reason == "duplicate_query") host.Policy.ForgetQueries(); d.Query = Watchdog.IntentPolicy.CleanQuery(q); }   // F9: never resets the cloud search cap
             var hits = host.Files != null ? host.Files.Search(d.Query, 3) : new System.Collections.Generic.List<Watchdog.FileHit>();
             ShowFiles(d.Query, hits, "manual");
         };
@@ -1344,7 +1349,7 @@ public class MeetingAssist
         if (assistBusy || stopping) return;
         assistBusy = true;
         linesAtLastAssist = LineCount();
-        string prompt = ShotNote() + "Transcript so far (meeting started " + started.ToString("HH:mm") + "):\n" + TranscriptForPrompt(14000) +
+        string prompt = ShotNote() + "Transcript so far (meeting started " + started.ToString("HH:mm") + "):\n" + Watchdog.ClassicMeeting.Untrusted(TranscriptForPrompt(14000)) +
             "\n\nReply in exactly this form, plain text:\nNOW\nOne or two lines on what is being discussed right now.\nSAY\nOne or two things the user could say next, written ready to say aloud. If the last question was for the user, answer it here, checking facts with a web search if needed.\nSO FAR\nUp to four short numbered lines: key points, decisions and action items so far.";
         Task.Run(() =>
         {
@@ -1357,7 +1362,7 @@ public class MeetingAssist
                 assistBusy = false;
                 if (stopping || answer == null) return;
                 answer = ClcxHelper.Plain(answer);
-                host.Log("  assist -> " + answer.Replace("\r", " ").Replace("\n", " | "));
+                host.Log("  assist -> " + answer.Length + " chars");   // F6: no meeting content in the log
                 var m = Regex.Match(answer, @"SAY\s*\r?\n(.*?)(\r?\nSO FAR|$)", RegexOptions.Singleline);
                 lastReply = m.Success ? m.Groups[1].Value.Trim() : "";
                 var s = Regex.Match(answer, @"SO FAR\s*\r?\n(.*)$", RegexOptions.Singleline);
@@ -1372,12 +1377,12 @@ public class MeetingAssist
     {
         panel.SetAnswer("Looking into it...");
         TakeShot();
-        string prompt = ShotNote() + "Transcript so far:\n" + TranscriptForPrompt(10000) + "\n\nThe user typed this question during the meeting. Answer it directly in at most five short lines, ready to use. Search the web if it needs facts.\n\nQuestion: " + q;
+        string prompt = ShotNote() + "Transcript so far:\n" + Watchdog.ClassicMeeting.Untrusted(TranscriptForPrompt(10000)) + "\n\nThe user typed this question during the meeting. Answer it directly in at most five short lines, ready to use. Search the web if it needs facts.\n\nQuestion: " + q;
         Task.Run(() =>
         {
             string answer;
             try { answer = ClcxHelper.Plain(host.RunMeetingClaude(prompt, dir)); } catch (Exception ex) { answer = "That failed: " + ex.Message; }
-            host.Log("  question -> " + answer.Replace("\r", " ").Replace("\n", " | "));
+            host.Log("  question -> " + (answer ?? "").Length + " chars");   // F6: no meeting content in the log
             ui.Post(_ => { if (!aborted) panel.SetAnswer(answer); }, null);
         });
     }
@@ -1402,8 +1407,9 @@ public class MeetingAssist
         try { if (them != null) { them.Stop(); me.Stop(); } work.CompleteAdding(); } catch {}
         try { if (panel != null) panel.Close(); } catch {}
         try { if (tpanel != null) { tpanel.Close(); tw.Finish(DateTime.Now); } } catch {}
-        // Trial: the helper is exiting mid-meeting; the transcript is kept, the temporary audio chunks are not.
-        if (host.Trial) try { if (dir != null) Directory.Delete(dir, true); } catch {}
+        // The helper is exiting mid-meeting: the temporary audio chunks and screenshots are deleted in both modes (F6).
+        // Trial keeps its transcript (written elsewhere); classic mode writes no notes on abort.
+        try { if (dir != null) Directory.Delete(dir, true); } catch {}
     }
 
     void WriteNotes()
@@ -1416,7 +1422,7 @@ public class MeetingAssist
         string notes = "";
         if (lines.Count > 0)
         {
-            string prompt = "Full transcript of a meeting that started " + started.ToString("yyyy-MM-dd HH:mm") + ":\n" + TranscriptForPrompt(60000) +
+            string prompt = "Full transcript of a meeting that started " + started.ToString("yyyy-MM-dd HH:mm") + ":\n" + Watchdog.ClassicMeeting.Untrusted(TranscriptForPrompt(60000)) +
                 "\n\nWrite meeting notes in plain text with these sections, each a capitalized title on its own line followed by numbered lines: SUMMARY, DECISIONS, ACTION ITEMS (say who if known), OPEN QUESTIONS. Skip a section that would be empty. Do not search the web.";
             try { notes = ClcxHelper.Plain(host.RunMeetingClaude(prompt, dir)); } catch (Exception ex) { notes = "(Notes could not be written: " + ex.Message + ")"; }
         }

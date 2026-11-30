@@ -128,7 +128,7 @@ foreach ($c in $cases) {
 
 $p = [Watchdog.IntentPolicy]::new()
 $t0 = Get-Date
-function New-Intent($a, $q, $id, $src = 'on_device') { $i = [Watchdog.Intent]::new(); $i.Action = $a; $i.Query = $q; $i.EventId = $id; $i.Source = $src; $i }
+function New-Intent($a, $q, $id, $src = 'on_device', $who = 'Me') { $i = [Watchdog.Intent]::new(); $i.Action = $a; $i.Query = $q; $i.EventId = $id; $i.Source = $src; $i.Speaker = $who; $i }
 $d = $p.Evaluate((New-Intent 'LOCAL_FILE_SEARCH' 'Q3 budget report' 1), 'Could you pull up the Q3 budget report?', $t0)
 Assert-That ($d.Allowed) 'policy: explicit file request is allowed' $d.ToString()
 $d = $p.Evaluate((New-Intent 'LOCAL_FILE_SEARCH' 'Q3 budget report' 1), 'Could you pull up the Q3 budget report?', $t0.AddSeconds(1))
@@ -244,21 +244,21 @@ Assert-That ($r.Code -eq 409) 'bridge: unknown event id refused'
 # Cloud web search (mocked companion: no Firebase, no network). Off by default; only approved queries come back.
 Assert-That (-not [Watchdog.IntentPolicy]::new().CloudEnabled) 'cloud: web search is off by default in the policy'
 $webAsk = 'Can we find the latest IEA electricity forecast?'
-$w0 = $br.Enqueue('Them', $webAsk, '')
+$w0 = $br.Enqueue('Me', $webAsk, '')
 $r = Invoke-Bridge POST '/api/classification' @{ eventId = $w0; source = 'on_device'; result = '{"action":"WEB_SEARCH","query":"latest IEA electricity forecast"}' } $auth
 $dec = $r.Body | ConvertFrom-Json
 Assert-That (-not $dec.allowed -and $dec.reason -eq 'cloud_disabled' -and $dec.query -eq '') 'cloud: without consent the request is refused and no query is handed out'
 $r = Invoke-Bridge POST '/api/web-result' @{ eventId = $w0; query = 'latest IEA electricity forecast'; answer = 'x'; grounded = $true; sources = @(@{ uri = 'https://example.org'; title = 't' }) } $auth
 Assert-That ($r.Code -eq 409) 'cloud: a web result for a search that was not approved is refused'
 $policy.CloudEnabled = $true
-$w1 = $br.Enqueue('Them', $webAsk, '')
+$w1 = $br.Enqueue('Me', $webAsk, '')
 $r = Invoke-Bridge POST '/api/classification' @{ eventId = $w1; source = 'on_device'; result = '{"action":"WEB_SEARCH","query":"latest IEA electricity forecast"}' } $auth
 $dec = $r.Body | ConvertFrom-Json
 Assert-That ($dec.allowed -and $dec.query -eq 'latest IEA electricity forecast') 'cloud: with consent, the explicit request is approved with the short query only'
 $r = Invoke-Bridge POST '/api/web-result' @{ eventId = $w1; query = 'something else entirely'; answer = 'x' } $auth
 Assert-That ($r.Code -eq 409) 'cloud: a result for a different query than the approved one is refused'
 $policy.Cooldown = [TimeSpan]::Zero   # two web searches in a row for the next checks
-$w3 = $br.Enqueue('Them', 'And can we check the latest IEA electricity forecast for Spain?', '')
+$w3 = $br.Enqueue('Me', 'And can we check the latest IEA electricity forecast for Spain?', '')
 $dec3 = (Invoke-Bridge POST '/api/classification' @{ eventId = $w3; source = 'on_device'; result = '{"action":"WEB_SEARCH","query":"latest IEA electricity forecast Spain"}' } $auth).Body | ConvertFrom-Json
 $wid = if ($dec3.allowed) { $w3 } else { $null }
 if ($wid) {

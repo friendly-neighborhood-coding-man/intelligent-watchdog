@@ -203,6 +203,10 @@ namespace Watchdog
 
         public class PickResult { public List<string> FileIds = new List<string>(); public int Malformed; public bool AccountChanged; }
         int inFlight;
+        // F5: Disconnect cancels a sign-in that is still open, and a code that arrives after Disconnect is discarded.
+        int generation;
+        CancellationTokenSource pending;
+        string replacedRefresh;   // the refresh token a new sign-in replaced; revoked only if the account changed (F4)
         readonly HttpClient api = GoogleApiGate.CreateClient();
         public string AccountMarkerPath;   // google-account.json next to the token: a salted hash of the Drive user's permissionId
 
@@ -218,8 +222,11 @@ namespace Watchdog
             finally { Interlocked.Exchange(ref inFlight, 0); }
         }
 
-        async Task<PickResult> ConnectOnce(Action<string> openBrowser, TimeSpan timeout, CancellationToken ct)
+        async Task<PickResult> ConnectOnce(Action<string> openBrowser, TimeSpan timeout, CancellationToken outer)
         {
+            int gen; CancellationTokenSource mine = CancellationTokenSource.CreateLinkedTokenSource(outer);
+            lock (gate) { gen = generation; pending = mine; }
+            var ct = mine.Token;
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             try
@@ -235,7 +242,7 @@ namespace Watchdog
                     {
                         TcpClient c;
                         try { c = await listener.AcceptTcpClientAsync(cts.Token); }
-                        catch (OperationCanceledException) { throw new GoogleAuthException("Google sign-in timed out"); }
+                        catch (OperationCanceledException) { if (Disconnected(gen)) throw new GoogleAuthException("sign-in cancelled by Disconnect; nothing was stored"); throw new GoogleAuthException("Google sign-in timed out"); }
                         using (c)
                         {
                             var q = await ReadRedirect(c, cts.Token);
@@ -252,8 +259,9 @@ namespace Watchdog
                             var res = new PickResult();
                             foreach (var id in (Get(q, "picked_file_ids") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Distinct())
                                 if (DriveIndex.IdPattern.IsMatch(id)) res.FileIds.Add(id); else res.Malformed++;
-                            await Reply(c, res.FileIds.Count > 0 ? "Done: " + res.FileIds.Count + " file(s) shared with Meeting Supporter (names and dates only). You can close this tab." : "Connected, but no files were picked. You can close this tab.");
-                            await ExchangeCode(code, verifier, redirect);
+                            if (Disconnected(gen)) { await Reply(c, "Google Drive was disconnected in Meeting Supporter, so this sign-in was discarded. You can close this tab."); throw new GoogleAuthException("sign-in cancelled by Disconnect; nothing was stored"); }
+                            await Reply(c, res.FileIds.Count > 0 ? "Done: " + res.FileIds.Count + " file(s) shared with Meeting Supporter (names, dates and links; the text of a Google Doc, Sheet or Slides file is read only when you click read on its card). You can close this tab." : "Connected, but no files were picked. You can close this tab.");
+                            await ExchangeCode(code, verifier, redirect, gen);
                             res.AccountChanged = await BindAccount();
                             if (res.Malformed > 0) Log("google: ignored " + res.Malformed + " malformed picked file id(s)");
                             return res;
@@ -261,8 +269,9 @@ namespace Watchdog
                     }
                 }
             }
-            finally { listener.Stop(); }
+            finally { listener.Stop(); lock (gate) { if (pending == mine) pending = null; } mine.Dispose(); }
         }
+        bool Disconnected(int gen) { lock (gate) return gen != generation; }
         static string Get(Dictionary<string, string> q, string k) { string v; return q.TryGetValue(k, out v) ? v : null; }
 
         static async Task<Dictionary<string, string>> ReadRedirect(TcpClient c, CancellationToken ct)
@@ -313,7 +322,7 @@ namespace Watchdog
             return j;
         }
 
-        async Task ExchangeCode(string code, string verifier, string redirect)
+        async Task ExchangeCode(string code, string verifier, string redirect, int gen)
         {
             var form = new Dictionary<string, string> { { "code", code }, { "client_id", cfg.ClientId }, { "redirect_uri", redirect }, { "grant_type", "authorization_code" }, { "code_verifier", verifier } };
             if (!string.IsNullOrEmpty(cfg.ClientSecret)) form["client_secret"] = cfg.ClientSecret;
@@ -322,11 +331,15 @@ namespace Watchdog
             if (string.IsNullOrEmpty(refresh) || string.IsNullOrEmpty(access)) throw new GoogleAuthException("Google did not return tokens");
             // Refuse a grant broader than drive.file (for example include_granted_scopes merged older grants).
             var scopes = scope.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (scopes.Length > 0 && scopes.Any(s => s != DriveFileScope))
+            if (scopes.Length == 0 || scopes.Any(s => s != DriveFileScope))   // F14: the grant must be exactly drive.file
             {
                 await RevokeQuiet(refresh);
-                throw new GoogleAuthException("Google granted more than drive.file (" + scopes.Length + " scopes); refused and revoked");
+                throw new GoogleAuthException(scopes.Length == 0 ? "Google did not confirm the drive.file scope; refused and revoked" : "Google granted more than drive.file (" + scopes.Length + " scopes); refused and revoked");
             }
+            if (Disconnected(gen)) { await RevokeQuiet(refresh); throw new GoogleAuthException("sign-in cancelled by Disconnect; nothing was stored"); }
+            string old = null;
+            try { old = store.Load(); } catch { }
+            replacedRefresh = old != null && old != refresh ? old : null;
             store.Save(refresh);
             lock (gate) { accessToken = access; accessExpires = DateTime.UtcNow.AddSeconds(Math.Max(60, Num(j, "expires_in", 3600)) - 60); }
             Log("google: Drive authorised (scope drive.file)");
@@ -371,31 +384,58 @@ namespace Watchdog
                 if (r.IsSuccessStatusCode) using (var d = JsonDocument.Parse(await r.Content.ReadAsStringAsync())) pid = d.RootElement.GetProperty("user").GetProperty("permissionId").GetString();
             }
             catch (Exception ex) { Log("google: could not identify the account (" + ex.GetType().Name + ")"); }
+            if (string.IsNullOrEmpty(pid))
+            {
+                // F4: fail closed. An account that cannot be identified is a failed sign-in: the new token is revoked
+                // and deleted, and the marker of the last known account stays as it was.
+                string fresh = null; try { fresh = store.Load(); } catch { }
+                if (fresh != null) await RevokeQuiet(fresh);
+                store.Delete(); ForgetAccessToken(); replacedRefresh = null;
+                throw new GoogleAuthException("could not confirm which Google account signed in; the sign-in was discarded, try again");
+            }
             if (salt == null) { var b = new byte[16]; RandomNumberGenerator.Fill(b); salt = Convert.ToHexString(b); }
-            string now = pid == null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(salt + "|" + pid)));
-            bool changed = previous != null && now != previous;
+            string now = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(salt + "|" + pid)));
+            // F4: the picks are kept only when this is PROVEN to be the same account as last time. An unreadable or
+            // missing marker counts as a change, so the old picked list is cleared.
+            bool changed = previous == null || now != previous;
+            bool provenOther = previous != null && now != previous;
             try { Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)); File.WriteAllText(path, JsonSerializer.Serialize(new { account = now, salt })); } catch { }
-            if (changed) Log("google: a different Google account signed in; the previous account's picked files are removed");
+            if (provenOther && replacedRefresh != null)
+            {
+                // The replaced token belongs to the other account: revoke it. A token of the SAME account is not revoked
+                // here, because revoking any token of a grant revokes the whole grant, the new token included.
+                bool ok = await RevokeAsync(replacedRefresh);
+                Log("google: the previous account's token " + (ok ? "was revoked" : "could not be revoked; remove access in that Google account"));
+            }
+            replacedRefresh = null;
+            if (changed) Log("google: " + (provenOther ? "a different Google account signed in" : "the previous account could not be confirmed") + "; earlier picked files are removed");
             return changed;
         }
 
         public void ForgetAccessToken() { lock (gate) { accessToken = null; accessExpires = DateTime.MinValue; } }
 
-        async Task RevokeQuiet(string token)
+        async Task RevokeQuiet(string token) { await RevokeAsync(token); }
+
+        async Task<bool> RevokeAsync(string token)
         {
-            try { await http.PostAsync(cfg.RevokeEndpoint, new FormUrlEncodedContent(new Dictionary<string, string> { { "token", token } })); } catch { }
+            try { var r = await http.PostAsync(cfg.RevokeEndpoint, new FormUrlEncodedContent(new Dictionary<string, string> { { "token", token } })); return r.IsSuccessStatusCode; }
+            catch { return false; }
         }
 
-        // Revokes the grant at Google (best effort) and always deletes the local token.
-        public async Task DisconnectAsync()
+        // Cancels an open sign-in, revokes the grant at Google and always deletes the local token. Returns whether
+        // Google CONFIRMED the revocation (F5): when it did not, the caller must tell the user to remove access in
+        // their Google account, and must not claim it was revoked.
+        public async Task<bool> DisconnectAsync()
         {
+            lock (gate) { generation++; try { if (pending != null) pending.Cancel(); } catch { } }
             string refresh = null;
             try { refresh = store.Load(); } catch { }
-            if (refresh != null) await RevokeQuiet(refresh);
+            bool revoked = refresh == null || await RevokeAsync(refresh);
             store.Delete();
             try { File.Delete(AccountMarkerPath ?? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(store.Path) ?? ".", "google-account.json")); } catch { }
             ForgetAccessToken();
-            Log("google: Drive disconnected (token revoked and deleted)");
+            Log("google: Drive disconnected (local token deleted; " + (refresh == null ? "no token was stored" : revoked ? "access revoked at Google" : "revocation at Google FAILED") + ")");
+            return revoked;
         }
     }
 
