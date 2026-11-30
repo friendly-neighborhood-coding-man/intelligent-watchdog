@@ -33,7 +33,7 @@ The results above are from Nov 30, 2026, run on the release candidate on the aut
 - the request carries `X-Firebase-AppCheck`;
 - one synthetic grounded query gets an answer.
 
-It never prints a token. Run it as in [OPERATOR_CHECKLIST.md](OPERATOR_CHECKLIST.md) part B. Dry run with an unregistered token on Dec 1: the configuration and order checks passed, and the exchange was refused with 403 as expected. A run with the registered token is pending.
+It never prints a token. Run it as in [OPERATOR_CHECKLIST.md](OPERATOR_CHECKLIST.md) part B. Dry run with an unregistered token on Dec 1: the configuration and order checks passed, and the exchange was refused with 403 as expected. Run with the registered token on Dec 1, 04:01 KST: 7 of 8 checks passed. Config, order, the token exchange (forced refresh) and the `X-Firebase-AppCheck` header all passed. The grounded `generateContent` on `gemini-3.8-flash` was refused with **HTTP 429** (free-tier quota).
 
 ## Manual and live tests
 

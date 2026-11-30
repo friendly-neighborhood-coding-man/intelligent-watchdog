@@ -41,7 +41,7 @@ The contest's submission period ran from **Nov 11, 2026, 1:30 PM PT (Nov 12, 06:
 
 | Item | Why | Where it is checked |
 |---|---|---|
-| Cloud search success (grounded answer with App Check) | App Check is configured and enforced. The first live attempt (Dec 1) failed with HTTP 401 because of the initialization order, now fixed. A successful grounded answer has not been recorded yet. | Operator checklist B |
+| Cloud search success (grounded answer) | App Check verified live on Dec 1, 04:01 KST with the standalone smoke test: the debug-token exchange succeeded, and the AI Logic request carried `X-Firebase-AppCheck`, with enforcement on. The grounded call to `gemini-3.8-flash` was then refused with **HTTP 429 (free-tier quota exceeded)**, so **a grounded answer has not been seen yet**. | Operator checklist B |
 | The default cloud model name `gemini-3.8-flash` | Listed by Firebase for Google Search grounding (checked Dec 1, 2026); not yet run live. | Operator checklist B3 |
 | Google Drive, Docs, Sheets, Slides with a real account | Tested only against the fake Google server. | Operator checklist C |
 | Google's desktop Picker returning `state` with `picked_file_ids`, and `about.get` returning `permissionId` under `drive.file` | Documented by Google but not run. Failure is safe: the sign-in is refused. | Operator checklist C5 |

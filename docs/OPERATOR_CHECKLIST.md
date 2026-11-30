@@ -22,7 +22,13 @@ What is left needs you: a secret, a sign-in or consent, or a click in your own C
    ```powershell
    cd D:\supporter\companion; $env:WATCHDOG_APPCHECK_DEBUG_TOKEN = Read-Host -MaskInput 'App Check debug token'; node test/cloud-search-smoke.mjs; Remove-Item Env:WATCHDOG_APPCHECK_DEBUG_TOKEN
    ```
-   **Expect:** every line PASS, ending `cloud-search smoke: PASS`, with a one-sentence answer about water boiling at 100 °C.
+   **Result Dec 1, 04:01 KST:** App Check passed end to end (token exchange, header on the request). `gemini-3.8-flash` was refused with **HTTP 429, free-tier quota**.
+
+   **Retry with a lighter model** that is also on Firebase's grounding list (the model name goes after the script):
+   ```powershell
+   cd D:\supporter\companion; $env:WATCHDOG_APPCHECK_DEBUG_TOKEN = Read-Host -MaskInput 'App Check debug token'; node test/cloud-search-smoke.mjs gemini-3.5-flash-lite; Remove-Item Env:WATCHDOG_APPCHECK_DEBUG_TOKEN
+   ```
+   If it passes, type `gemini-3.5-flash-lite` into the companion's **Cloud model** field. If it is also 429, check the project's limits at https://ai.dev/rate-limit. Don't enable billing; record the 429 honestly instead, and the demo shows the failure note.
    - If the token exchange fails with 403, the token is not registered for this web app. Check [App Check > Apps > intelligent-watchdog-companion > Manage debug tokens](https://console.firebase.google.com/project/intelligent-watchdog/appcheck/apps).
 2. Load the fixed companion: reload the companion tab with Ctrl+R, pair again, and wait for **On-device AI**. Then tick **Cloud search** and run the demo meeting.
 
