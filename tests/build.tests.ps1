@@ -46,7 +46,7 @@ $tp.Location = [System.Drawing.Point]::new(-3000, -3000); $tp.Show(); [System.Wi
 $tp.SetPairCode('123456'); $tp.SetDemo($true, $false); $tp.SetNote('a long status note that used to push the pairing code past the right edge of the window')
 $all = @(); $q = [System.Collections.Generic.Queue[object]]::new(); $q.Enqueue($tp)
 while ($q.Count) { $c = $q.Dequeue(); foreach ($k in $c.Controls) { $all += $k; $q.Enqueue($k) } }
-$code = $all | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.Text -match '123456' }
+$code = $all | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.AccessibleName -match '123456' }
 $copy = $all | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -eq 'Copy code' }
 $demo = $all | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -like 'Start Demo*' }
 if (-not $code -or -not $copy -or -not $demo -or $demo.Enabled) { Write-Host 'build: FAIL, trial popup pairing row'; exit 1 }
