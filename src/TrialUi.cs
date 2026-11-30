@@ -19,9 +19,13 @@ namespace Watchdog
         public string DriveLabel = "Google Drive";   // a picked Google Doc, Sheet or Slides: read-only view
         public event Action<bool> CloudToggled;
         public event Action<string> FindRequested;
+        public event Action StartDemoRequested;   // synthetic demo: playback starts only when the user presses Start Demo
         public Func<string, bool> CanOpen = p => false;   // only files the index knows and that still exist
 
-        Label status, live, rec;
+        Label status, live, rec, pairLabel;
+        FlowLayoutPanel pairRow, top, buttons;
+        Button copyCode, startDemo;
+        string pairCode = "";
         FlowLayoutPanel cards;
         TextBox find;
         CheckBox cloud;
@@ -32,26 +36,42 @@ namespace Watchdog
         public TrialPanel(string asrName)
         {
             asr = asrName;
+            // Lay out at 96 DPI and let WinForms scale to the monitor, so nothing is cut off at 125-200 % scaling.
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            SuspendLayout();
             Text = "Meeting Supporter (trial)";
             FormBorderStyle = FormBorderStyle.SizableToolWindow;
             TopMost = true; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
             Font = new Font("Segoe UI", 9f);
-            Size = new Size(370, 300);
-            MinimumSize = new Size(280, 200);
+            Size = new Size(400, 330);
+            MinimumSize = new Size(320, 240);
             var wa = Screen.PrimaryScreen.WorkingArea;
             Location = new Point(wa.Right - Width - 10, wa.Bottom - Height - 10);
 
-            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(4) };
+            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(4) };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var top = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
+            top = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0) };
             rec = new Label { AutoSize = true, ForeColor = Color.Firebrick, Text = "● REC 0:00", Font = new Font("Segoe UI", 9f, FontStyle.Bold), Margin = new Padding(2, 2, 6, 2) };
             status = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(2) };
             top.Controls.AddRange(new Control[] { rec, status });
+
+            // Pairing code on its own line (never squeezed into the status text), with a Copy button, and the synthetic
+            // demo's Start Demo button. The row is hidden once the companion is paired and no demo is waiting.
+            pairRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 2, 0, 2), Visible = false };
+            pairLabel = new Label { AutoSize = true, Font = new Font("Segoe UI", 11f, FontStyle.Bold), Margin = new Padding(2, 6, 6, 2) };
+            copyCode = new Button { Text = "Copy code", AutoSize = true };
+            copyCode.Click += (s, e) => { if (pairCode.Length > 0) { try { Clipboard.SetText(pairCode); copyCode.Text = "Copied"; } catch { } } };
+            startDemo = new Button { Text = "Start Demo", AutoSize = true, Visible = false, Enabled = false, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            startDemo.Click += (s, e) => { startDemo.Visible = false; demoWaiting = false; UpdatePairRow(); if (StartDemoRequested != null) StartDemoRequested(); };
+            pairRow.Controls.AddRange(new Control[] { pairLabel, copyCode, startDemo });
 
             live = new Label { AutoSize = false, Dock = DockStyle.Fill, Height = 34, ForeColor = Color.Gray, Font = new Font("Segoe UI", 8f), AutoEllipsis = true, Text = "Listening. Results show up here only when you ask for something." };
             cards = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = new Padding(0) };
@@ -65,7 +85,7 @@ namespace Watchdog
                 if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; find.Text = ""; }
             };
 
-            var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0) };
+            buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0) };
             var comp = new Button { Text = "Companion", AutoSize = true };
             var tele = new Button { Text = "Teleprompter", AutoSize = true };
             cloud = new CheckBox { Text = "Cloud search", AutoSize = true, Checked = false, Margin = new Padding(6, 7, 3, 3) };
@@ -79,11 +99,22 @@ namespace Watchdog
             buttons.Controls.AddRange(new Control[] { comp, tele, priv, cloud, stop });
 
             grid.Controls.Add(top, 0, 0);
-            grid.Controls.Add(live, 0, 1);
-            grid.Controls.Add(cards, 0, 2);
-            grid.Controls.Add(find, 0, 3);
-            grid.Controls.Add(buttons, 0, 4);
+            grid.Controls.Add(pairRow, 0, 1);
+            grid.Controls.Add(live, 0, 2);
+            grid.Controls.Add(cards, 0, 3);
+            grid.Controls.Add(find, 0, 4);
+            grid.Controls.Add(buttons, 0, 5);
             Controls.Add(grid);
+            // Wrapping rows: cap each auto-sized row at the window's width so its controls wrap instead of being clipped.
+            EventHandler fit = (s, e) =>
+            {
+                int w = Math.Max(100, grid.ClientSize.Width - grid.Padding.Horizontal - 4);
+                foreach (var row in new Control[] { top, pairRow, buttons }) row.MaximumSize = new Size(w, 0);
+                status.MaximumSize = new Size(Math.Max(60, w - rec.Width - 12), 0);
+            };
+            grid.Resize += fit;
+            ResumeLayout(true);
+            fit(this, EventArgs.Empty);
             FormClosing += (s, e) => { if (!closingForReal && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; if (StopRequested != null) StopRequested(); } };
             Render();
         }
@@ -103,6 +134,29 @@ namespace Watchdog
         public void SetClassifier(string s) { classifier = s; Render(); }
         public void SetNote(string s) { note = s ?? ""; Render(); }
         public void SetLive(string s) { live.Text = s; }
+
+        // Pairing code line: shown while the companion is not paired (empty code hides it).
+        bool demoWaiting;
+        public void SetPairCode(string code)
+        {
+            pairCode = code ?? "";
+            pairLabel.Text = pairCode.Length > 0 ? "Pairing code  " + pairCode : (demoWaiting ? "Synthetic demo ready to start" : "");
+            pairLabel.Visible = pairLabel.Text.Length > 0;
+            copyCode.Visible = pairCode.Length > 0;
+            if (pairCode.Length > 0) copyCode.Text = "Copy code";
+            UpdatePairRow();
+        }
+        // Synthetic demo: show Start Demo, enabled only when the on-device model is ready.
+        public void SetDemo(bool waiting, bool ready)
+        {
+            demoWaiting = waiting;
+            startDemo.Visible = waiting;
+            startDemo.Enabled = waiting && ready;
+            startDemo.Text = ready ? "Start Demo" : "Start Demo (waiting for on-device model)";
+            if (pairCode.Length == 0) SetPairCode("");
+            UpdatePairRow();
+        }
+        void UpdatePairRow() { pairRow.Visible = pairCode.Length > 0 || demoWaiting; }
 
         Panel Card(string tag, Color tagColor)
         {

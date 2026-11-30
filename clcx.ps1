@@ -92,6 +92,7 @@ public class ClcxHelper : NativeWindow, IDisposable
     public Watchdog.ImplicitFileRefs Implicit = new Watchdog.ImplicitFileRefs();
     public string SyntheticFixture;
     public double SyntheticSpeed = 1.0;
+    public bool SyntheticAutoStart;   // trial.json "syntheticAutoStart": true skips the Start Demo button (test harnesses)
     public bool LogPrivateText;
     public string ChromeExe, ChromeProfile;   // optional: a dedicated Chrome profile for the companion (Gemini Nano needs 20 GB free on its drive)
     public string TrialTranscriptDir;         // trial transcripts; default D:\AI\WatchdogPrivate\Transcripts (not a synced Documents folder)
@@ -949,6 +950,8 @@ public class MeetingAssist
     Watchdog.TrialPanel tpanel;
     System.Collections.Generic.List<Watchdog.TranscriptLine> synth;
     int synthNext;
+    bool demoPending;        // synthetic demo: prepared, waiting for the user's Start Demo click
+    DateTime synthStart;     // when playback started (the script's 0:00)
     string lastLine = "";
     public bool CloudOn { get { return tpanel != null && tpanel.CloudOn; } }
     public void CloudOff() { if (tpanel != null) tpanel.CloudOff(); }
@@ -986,11 +989,16 @@ public class MeetingAssist
         if (host.Bridge != null && !host.OnDeviceReady) ShowPairCode();
         if (host.Transcriber == "synthetic")
         {
+            // Preparation is separate from playback: the script does not advance until the user presses Start Demo,
+            // which is enabled once the companion reports the on-device model ready. Real meetings are unchanged.
             synth = Watchdog.SyntheticScript.Parse(File.ReadAllText(host.SyntheticFixture));
             synthNext = 0;
-            chunkTimer = new System.Windows.Forms.Timer { Interval = 250 };
-            chunkTimer.Tick += (s, e) => SynthTick();
-            chunkTimer.Start();
+            demoPending = true;
+            tpanel.StartDemoRequested += StartSyntheticPlayback;
+            tpanel.SetDemo(true, host.OnDeviceReady);
+            tpanel.SetLive("Synthetic demo prepared. Pair the companion, wait for the on-device model, then press Start Demo.");
+            host.Log("  synthetic demo prepared (" + synth.Count + " lines); waiting for Start Demo");
+            if (host.SyntheticAutoStart) StartSyntheticPlayback();   // unattended test harnesses only ("syntheticAutoStart": true)
         }
         else
         {
@@ -1004,14 +1012,27 @@ public class MeetingAssist
         clockTimer = MakeTimer(1, UpdateStatus);
     }
 
+    void StartSyntheticPlayback()
+    {
+        if (!demoPending || stopping) return;
+        demoPending = false;
+        synthStart = DateTime.Now;
+        host.Log("  synthetic demo playback started (on-device ready: " + host.OnDeviceReady + ")");
+        tpanel.SetLive("Listening. Results show up here only when you ask for something.");
+        chunkTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        chunkTimer.Tick += (s, e) => SynthTick();
+        chunkTimer.Start();
+    }
+
     void SynthTick()
     {
-        double now = (DateTime.Now - started).TotalSeconds * host.SyntheticSpeed;
+        double now = (DateTime.Now - synthStart).TotalSeconds * host.SyntheticSpeed;
+        double lead = (synthStart - started).TotalSeconds;   // transcript times stay relative to the meeting start
         var segs = new System.Collections.Generic.List<Tuple<double, string>>();
         while (synthNext < synth.Count && synth[synthNext].OffsetSec <= now)
         {
             var l = synth[synthNext++];
-            segs.Add(Tuple.Create(l.OffsetSec / host.SyntheticSpeed, l.Speaker + ": " + l.Text));
+            segs.Add(Tuple.Create(lead + l.OffsetSec / host.SyntheticSpeed, l.Speaker + ": " + l.Text));
         }
         if (segs.Count > 0) { var copy = segs; work.Add(() => AddSegments(copy)); }
     }
@@ -1035,8 +1056,16 @@ public class MeetingAssist
         ui.Post(_ => { if (tpanel != null && !aborted) tpanel.SetLive(tail); }, null);
     }
 
-    public void ClassifierChanged() { if (tpanel != null) tpanel.SetClassifier(host.ClassifierLabel()); }
-    public void ShowPairCode() { if (tpanel != null && host.Bridge != null) tpanel.SetNote("pair code " + host.Bridge.PairCode); }
+    public void ClassifierChanged()
+    {
+        if (tpanel == null) return;
+        tpanel.SetClassifier(host.ClassifierLabel());
+        bool ready = host.OnDeviceReady;
+        if (host.Bridge != null && host.Bridge.Paired && host.Bridge.Connected) tpanel.SetPairCode("");   // paired: the code line goes away
+        if (demoPending) tpanel.SetDemo(true, ready);
+    }
+    // The pairing code gets its own line with a Copy button (it used to be appended to the status text and got clipped).
+    public void ShowPairCode() { if (tpanel != null && host.Bridge != null) tpanel.SetPairCode(host.Bridge.PairCode); }
     public void ShowFiles(string q, System.Collections.Generic.List<Watchdog.FileHit> hits, string source) { if (tpanel != null && !stopping) tpanel.AddFiles(q, hits, source); }
     public void ShowAmbiguous(string title, System.Collections.Generic.List<Watchdog.IndexedFile> files) { if (tpanel != null && !stopping) tpanel.AddAmbiguous(title, files); }
     public void ShowWeb(string q, string ans, string title, string url, bool grounded, int n) { if (tpanel != null && !stopping) tpanel.AddWeb(q, ans, title, url, grounded, n); }
@@ -1582,6 +1611,7 @@ if ($Trial) {
     if ($Trial.chunkSec) { $h.MeetingChunkSec = [int]$Trial.chunkSec }
     $h.SyntheticFixture = if ($Trial.syntheticFixture) { [string]$Trial.syntheticFixture } else { Join-Path $PSScriptRoot 'tests\fixtures\synthetic-meeting.txt' }
     if ($Trial.syntheticSpeed) { $h.SyntheticSpeed = [double]$Trial.syntheticSpeed }
+    $h.SyntheticAutoStart = [bool]$Trial.syntheticAutoStart
     $h.LogPrivateText = [bool]$Trial.logPrivateText
     # Trial transcripts stay out of synced folders (Documents may be redirected to OneDrive). Classic keeps $MeetingNotesDir.
     $h.TrialTranscriptDir = if ($Trial.transcriptDir) { [Environment]::ExpandEnvironmentVariables([string]$Trial.transcriptDir) } else { 'D:\AI\WatchdogPrivate\Transcripts' }

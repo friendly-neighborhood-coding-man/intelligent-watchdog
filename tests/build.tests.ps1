@@ -39,5 +39,24 @@ $wv.Show($wc)
 $tb = $wv.Controls | Where-Object { $_ -is [System.Windows.Forms.TextBox] } | Select-Object -First 1
 if (-not $tb.ReadOnly -or $tb.Text -notmatch 'line two' -or $tb.Text -notmatch 'cut for display') { Write-Host 'build: FAIL, workspace viewer'; exit 1 }
 $wv.Dispose()
-Write-Host 'ui smoke: PASS (privacy panel shows configured vs observed, viewer is read-only)'
+# Trial popup: the pairing code has its own line with a Copy button, and the synthetic demo's Start Demo button is
+# disabled until the on-device model is ready. Every visible button must lie fully inside the window.
+$tp = [Activator]::CreateInstance($asm.GetType('Watchdog.TrialPanel'), @('synthetic'))
+$tp.Location = [System.Drawing.Point]::new(-3000, -3000); $tp.Show(); [System.Windows.Forms.Application]::DoEvents()
+$tp.SetPairCode('123456'); $tp.SetDemo($true, $false); $tp.SetNote('a long status note that used to push the pairing code past the right edge of the window')
+$all = @(); $q = [System.Collections.Generic.Queue[object]]::new(); $q.Enqueue($tp)
+while ($q.Count) { $c = $q.Dequeue(); foreach ($k in $c.Controls) { $all += $k; $q.Enqueue($k) } }
+$code = $all | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.Text -match '123456' }
+$copy = $all | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -eq 'Copy code' }
+$demo = $all | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -like 'Start Demo*' }
+if (-not $code -or -not $copy -or -not $demo -or $demo.Enabled) { Write-Host 'build: FAIL, trial popup pairing row'; exit 1 }
+$tp.SetDemo($true, $true); [System.Windows.Forms.Application]::DoEvents()
+if (-not $demo.Enabled -or $demo.Text -ne 'Start Demo') { Write-Host 'build: FAIL, Start Demo not enabled when ready'; exit 1 }
+$tp.PerformLayout()
+$clip = foreach ($b in ($all | Where-Object { ($_ -is [System.Windows.Forms.Button] -or $_ -is [System.Windows.Forms.CheckBox] -or $_ -eq $code) -and $_.Visible })) {
+    $r = $tp.RectangleToClient($b.RectangleToScreen($b.ClientRectangle)); if ($r.Right -gt $tp.ClientSize.Width -or $r.Bottom -gt $tp.ClientSize.Height) { $b.Text } }
+if ($clip) { Write-Host "build: FAIL, controls clipped: $($clip -join ', ')"; exit 1 }
+$bmp = [System.Drawing.Bitmap]::new($tp.Width, $tp.Height); $tp.DrawToBitmap($bmp, [System.Drawing.Rectangle]::new(0, 0, $tp.Width, $tp.Height)); $bmp.Save((Join-Path $work 'trial-popup.png')); $bmp.Dispose()
+$tp.Close(); $tp.Dispose()
+Write-Host 'ui smoke: PASS (privacy panel shows configured vs observed, viewer is read-only, popup pairing row and Start Demo fit)'
 Write-Host 'build: PASS (classic helper + trial classes compile together; classic methods still present)'

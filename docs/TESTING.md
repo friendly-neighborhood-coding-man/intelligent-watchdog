@@ -31,7 +31,7 @@ These need hardware, a person or an account, so they are not part of the automat
 | Script | Needs | Purpose |
 |---|---|---|
 | `tests\live-ondevice.ps1` | Chrome with Gemini Nano | Live on-device classification latency through Firebase AI Logic. |
-| `tests\trial-e2e.ps1` | The running helper | Ctrl+Alt+M to transcript with the synthetic transcriber. |
+| `tests\trial-e2e.ps1` | The running helper | Ctrl+Alt+M to transcript with the synthetic transcriber. The synthetic demo waits for **Start Demo**; for unattended runs set `"syntheticAutoStart": true` in `%LOCALAPPDATA%\clcx\trial.json`. |
 | `tests\live-local-asr.ps1` | Speakers and microphone, FFmpeg with whisper | Plays synthetic speech aloud for about a minute and checks local transcription and cards. |
 | `tests\live-voice.ps1` | A human reader | Teleprompter and meeting with a real voice. |
 | `tests\whisper-bench.ps1` | FFmpeg with whisper | Local Whisper speed and accuracy on synthetic speech. |
