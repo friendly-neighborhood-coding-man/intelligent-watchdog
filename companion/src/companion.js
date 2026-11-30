@@ -242,10 +242,10 @@ async function webSearch(eventId, query) {
     // Consent and approval are re-checked by the helper at the moment of sending (the user may have unticked
     // Cloud search since the approval). Only then is exactly one call to the chosen model let through.
     await api('/api/web-begin', { eventId, query });
-    await ensureAppCheck(state.app, state.config);
+    const cloudAi = await ensureAppCheck(state.app, state.config);   // App Check first, then the cloud AI instance
     log('Cloud web search (Gemini + Google Search): "' + query + '"', 'warn');
     const modelName = $('webmodel').value.trim();
-    const r = await withCloudSearch(modelName, () => runWebSearch(state.ai, query, modelName));
+    const r = await withCloudSearch(modelName, () => runWebSearch(cloudAi, query, modelName));
     renderWeb($('web'), r);
     await api('/api/web-result', { eventId, query, answer: r.answer.slice(0, 600), grounded: r.grounded, sources: r.sources.slice(0, 5) });
   } catch (e) {

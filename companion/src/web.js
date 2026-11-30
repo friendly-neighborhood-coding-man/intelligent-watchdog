@@ -1,14 +1,19 @@
 // Optional cloud web retrieval: Gemini Developer API through Firebase AI Logic with Google Search grounding.
 // Only runs when the user ticked "Cloud search" for the current meeting AND the helper's policy approved the query.
 // Sends the short query only: never the transcript, files or screenshots.
-import { getGenerativeModel, InferenceMode } from 'firebase/ai';
+import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode } from 'firebase/ai';
+import { initializeApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 
-let appCheck = null;
+let appCheck = null, cloudAi = null;
 
 // Lazy: no reCAPTCHA or App Check traffic at all until cloud search is actually used.
+// Returns the AI instance to use for the cloud search. @firebase/ai reads the App Check provider ONCE, when the AI
+// instance is created, and the on-device classifier's instance exists long before App Check is set up, so it would
+// send no App Check token (HTTP 401 "Firebase App Check token is invalid" under enforcement). The cloud search
+// therefore gets its own Firebase app with App Check initialized FIRST, and its AI instance is created after that.
 export async function ensureAppCheck(app, cfg) {
-  if (appCheck) return appCheck;
+  if (cloudAi) return cloudAi;
   const siteKey = cfg && (cfg.recaptchaEnterpriseSiteKey || cfg.appCheckSiteKey);
   if (!siteKey) throw new Error('App Check is not configured: add "recaptchaEnterpriseSiteKey" to firebase-config.local.json');
   // localhost development uses the App Check DEBUG PROVIDER, not reCAPTCHA: Firebase warns against adding
@@ -17,8 +22,10 @@ export async function ensureAppCheck(app, cfg) {
   // reuses a token already registered. The token lives only in the gitignored local config and the browser.
   if (cfg.appCheckDebug === true || (typeof cfg.appCheckDebug === 'string' && cfg.appCheckDebug.length > 0)) self.FIREBASE_APPCHECK_DEBUG_TOKEN = cfg.appCheckDebug;
   else if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) throw new Error('On localhost App Check needs the debug provider: set "appCheckDebug" in firebase-config.local.json (do not add localhost to reCAPTCHA)');
-  appCheck = initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(siteKey), isTokenAutoRefreshEnabled: true });
-  return appCheck;
+  const cloudApp = initializeApp(app.options, 'watchdog-cloud-search');
+  appCheck = initializeAppCheck(cloudApp, { provider: new ReCaptchaEnterpriseProvider(siteKey), isTokenAutoRefreshEnabled: true });
+  cloudAi = getAI(cloudApp, { backend: new GoogleAIBackend() });
+  return cloudAi;
 }
 
 export function extractGrounding(response) {
