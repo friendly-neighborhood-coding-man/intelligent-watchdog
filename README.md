@@ -119,7 +119,7 @@ Useful `trial.ps1` switches: `-Status`, `-Enable`, `-Disable` (back to classic),
 1. Press **Ctrl+Alt+M**. A small popup shows **REC** with a timer, an **On-device AI** status chip, a **Cloud off/ON** chip and the **Pairing code** with a **Copy code** button. The popup is hidden from screen sharing (`trial.ps1 -ScreenCapture on` makes it visible for recording a demo).
 2. Click **Companion**. Chrome opens `http://localhost:47613/` in the companion profile. Paste the code and click **Pair and start on-device AI**. The first time, Chrome downloads Gemini Nano. Leave the tab open.
 3. Talk. A request such as "Could you pull up the Q3 budget report?" gets a **FILE** card within about one 15-second chunk. Click the name to open the file, or **folder** to show it in Explorer.
-4. Optional: tick **Cloud search** for this meeting. Your own clear question for public information then runs one grounded search. If another participant asks, the popup says nothing was sent.
+4. Optional: tick **Allow cloud search** for this meeting. Your own clear question for public information then runs one grounded search. If another participant asks, the popup says nothing was sent.
 5. Press **Ctrl+Alt+M** or **Stop**. The transcript is saved as `.txt` and `.md` in the transcript folder (default `D:\AI\WatchdogPrivate\Transcripts`).
 
 A reproducible run without a microphone: `pwsh -File trial.ps1 -Transcriber synthetic -Fixture demo\demo-meeting.txt -Restart`. In this mode the meeting is prepared but does not play until you press **Start Demo** in the popup, which is enabled once the companion reports the on-device model ready. The script then goes through the same pipeline, including on-device classification.

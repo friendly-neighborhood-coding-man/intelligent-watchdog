@@ -30,7 +30,7 @@ What is left needs you: a secret, a sign-in or consent, or a click in your own C
    ```
    If it passes, type `gemini-3.5-flash-lite` into the companion's **Cloud model** field. If it is also 429, check the project's limits at https://ai.dev/rate-limit. Don't enable billing; record the 429 honestly instead, and the demo shows the failure note.
    - If the token exchange fails with 403, the token is not registered for this web app. Check [App Check > Apps > intelligent-watchdog-companion > Manage debug tokens](https://console.firebase.google.com/project/intelligent-watchdog/appcheck/apps).
-2. Load the fixed companion: reload the companion tab with Ctrl+R, pair again, and wait for **On-device AI**. Then tick **Cloud search** and run the demo meeting.
+2. Load the fixed companion: reload the companion tab with Ctrl+R, pair again, and wait for **On-device AI**. Then tick **Allow cloud search** and run the demo meeting.
 
    **Expect:** for "[Me] Can I check the latest IEA electricity forecast?", a **CLOUD SEARCH** card with sources. "[Them]" asking the same is held back.
 
