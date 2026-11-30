@@ -38,3 +38,6 @@ google-oauth.local.json
 
 # Demo MOCK Google config written by demo\mock-google.ps1 -Start
 demo/google-mock.local.json
+
+# Release packages built by tools\make-release.ps1
+release/
