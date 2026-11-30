@@ -75,18 +75,23 @@ globalThis.fetch = async (url, init = {}) => {
   if (seen && !seen.status) seen.status = r.status;
   return r;
 };
-let answer = '', err = null, grounded = false;
+let answer = '', err = null, grounded = false, usage = null, srcs = [], queries = 0;
 try {
   const gm = getGenerativeModel(ai, { mode: InferenceMode.ONLY_IN_CLOUD, inCloudParams: { model, tools: [{ googleSearch: {} }] } });
   const res = await gm.generateContent('Answer in one short sentence, citing sources: ' + QUERY);
   answer = res.response.text() || '';
   const gmd = (res.response.candidates || [])[0]?.groundingMetadata || {};
   grounded = (gmd.groundingChunks || []).length > 0;
+  srcs = (gmd.groundingChunks || []).map((c) => c && c.web && c.web.uri ? (c.web.domain || new URL(c.web.uri).host) : null).filter(Boolean);
+  queries = (gmd.webSearchQueries || []).length;
+  usage = res.response.usageMetadata || null;
 } catch (e) { err = e; }
 globalThis.fetch = realFetch;
 check(!!seen && seen.appCheckHeader, 'AI Logic request carries X-Firebase-AppCheck', seen ? `host ${seen.host}, HTTP ${seen.status}` : 'no request was made');
 check(!err && answer.length > 0, `cloud generateContent with Google Search grounding (model ${model})`, err ? `error: ${err.message}` : `answer: "${answer.slice(0, 120)}"`);
-if (!err) line(grounded, 'response is grounded (groundingChunks present)');
+if (!err) check(grounded, 'Google Search grounding returned source metadata', `${srcs.length} source(s)${srcs.length ? ': ' + [...new Set(srcs)].slice(0, 4).join(', ') : ''}; ${queries} search quer${queries === 1 ? 'y' : 'ies'}`);
+if (usage) out(`info  token usage: prompt ${usage.promptTokenCount ?? '?'}, output ${usage.candidatesTokenCount ?? '?'}, total ${usage.totalTokenCount ?? '?'}${usage.toolUsePromptTokenCount ? ', tool ' + usage.toolUsePromptTokenCount : ''}`);
+out(`info  generation requests made: ${seen ? 1 : 0}`);
 await deleteApp(app);
 out(fails === 0 ? 'cloud-search smoke: PASS' : `cloud-search smoke: ${fails} check(s) failed`);
 process.exit(fails === 0 ? 0 : 1);
