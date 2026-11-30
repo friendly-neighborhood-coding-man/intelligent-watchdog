@@ -52,11 +52,20 @@ $demo = $all | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text 
 if (-not $code -or -not $copy -or -not $demo -or $demo.Enabled) { Write-Host 'build: FAIL, trial popup pairing row'; exit 1 }
 $tp.SetDemo($true, $true); [System.Windows.Forms.Application]::DoEvents()
 if (-not $demo.Enabled -or $demo.Text -ne 'Start Demo') { Write-Host 'build: FAIL, Start Demo not enabled when ready'; exit 1 }
+$fT = $asm.GetType('Watchdog.IndexedFile'); $hT = $asm.GetType('Watchdog.FileHit')
+$mk = { param($n, $path, $ext, $src) $f = [Activator]::CreateInstance($fT); $f.Name = $n; $f.Path = $path; $f.Ext = $ext; $f.Modified = [datetime]'2026-11-27'; $f.Source = $src; $h = [Activator]::CreateInstance($hT); $h.File = $f; $h.Score = 1; $h }
+$lT = [System.Collections.Generic.List`1].MakeGenericType($hT)
+$l1 = [Activator]::CreateInstance($lT); $l1.Add((& $mk 'Q3 Budget Report.csv' 'C:\demo\Finance\Q3 Budget Report.csv' '.csv' $null)); $tp.AddFiles('Q3 budget report', $l1, 'on_device')
+$l2 = [Activator]::CreateInstance($lT); $l2.Add((& $mk 'Q4 launch plan' 'https://docs.google.com/document/d/x/edit' '.gdoc' 'drive')); $tp.AddFiles('Q4 launch plan', $l2, 'on_device')
+$tp.AddWeb('latest IEA electricity forecast', 'Synthetic rendering check only: no cloud call is made by this test.', 'example source', 'https://example.org/', $true, 3)
+$tp.SetClassifier('on-device ready'); [System.Windows.Forms.Application]::DoEvents()
 $tp.PerformLayout()
 $clip = foreach ($b in ($all | Where-Object { ($_ -is [System.Windows.Forms.Button] -or $_ -is [System.Windows.Forms.CheckBox] -or $_ -eq $code) -and $_.Visible })) {
     $r = $tp.RectangleToClient($b.RectangleToScreen($b.ClientRectangle)); if ($r.Right -gt $tp.ClientSize.Width -or $r.Bottom -gt $tp.ClientSize.Height) { $b.Text } }
 if ($clip) { Write-Host "build: FAIL, controls clipped: $($clip -join ', ')"; exit 1 }
 $bmp = [System.Drawing.Bitmap]::new($tp.Width, $tp.Height); $tp.DrawToBitmap($bmp, [System.Drawing.Rectangle]::new(0, 0, $tp.Width, $tp.Height)); $bmp.Save((Join-Path $work 'trial-popup.png')); $bmp.Dispose()
+$tp.SetPairCode(''); $tp.SetDemo($false, $true); $tp.SetNote(''); [System.Windows.Forms.Application]::DoEvents()
+$bmp = [System.Drawing.Bitmap]::new($tp.Width, $tp.Height); $tp.DrawToBitmap($bmp, [System.Drawing.Rectangle]::new(0, 0, $tp.Width, $tp.Height)); $bmp.Save((Join-Path $work 'trial-popup-meeting.png')); $bmp.Dispose()
 $tp.Close(); $tp.Dispose()
 Write-Host 'ui smoke: PASS (privacy panel shows configured vs observed, viewer is read-only, popup pairing row and Start Demo fit)'
 Write-Host 'build: PASS (classic helper + trial classes compile together; classic methods still present)'

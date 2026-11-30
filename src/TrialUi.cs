@@ -1,4 +1,4 @@
-// Meeting Supporter Trial V0.1: the quiet meeting popup. Never takes focus, hidden from screen sharing.
+﻿// Meeting Supporter Trial V0.1: the quiet meeting popup. Never takes focus, hidden from screen sharing.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,6 +9,34 @@ using System.Windows.Forms;
 
 namespace Watchdog
 {
+    // Graphite & Teal: the one palette for every Watchdog surface.
+    public static class Theme
+    {
+        public static readonly Color Graphite = ColorTranslator.FromHtml("#17212B"), Slate = ColorTranslator.FromHtml("#263746"),
+            Teal = ColorTranslator.FromHtml("#168A80"), Paper = ColorTranslator.FromHtml("#F4F6F8"), Rec = ColorTranslator.FromHtml("#D64545"),
+            Muted = ColorTranslator.FromHtml("#5B6875"), Line = ColorTranslator.FromHtml("#D9DEE3"), OnDark = ColorTranslator.FromHtml("#C9D2DA"),
+            Amber = ColorTranslator.FromHtml("#8A5A00");
+        public static Button Flat(Button b, bool primary = false, bool danger = false)
+        {
+            b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderColor = primary ? Teal : danger ? Rec : Line; b.FlatAppearance.BorderSize = 1;
+            b.BackColor = primary ? Teal : Color.White; b.ForeColor = primary ? Color.White : danger ? Rec : Graphite;
+            b.Padding = new Padding(4, 1, 4, 1); b.Cursor = Cursors.Hand;
+            return b;
+        }
+        // A short document-type badge for file cards (text, not an image: crisp at any DPI).
+        public static string TypeTag(string ext)
+        {
+            switch ((ext ?? "").ToLowerInvariant())
+            {
+                case ".pdf": return "PDF"; case ".docx": case ".doc": return "DOC"; case ".xlsx": case ".xls": return "XLS";
+                case ".pptx": case ".ppt": return "PPT"; case ".csv": return "CSV"; case ".tsv": return "TSV"; case ".md": return "MD";
+                case ".txt": return "TXT"; case ".gdoc": return "DOC"; case ".gsheet": return "SHEET"; case ".gslides": return "SLIDES";
+                case ".png": case ".jpg": case ".jpeg": case ".gif": case ".bmp": case ".webp": return "IMG";
+                default: return "FILE";
+            }
+        }
+    }
+
     public class TrialPanel : Form
     {
         [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
@@ -22,7 +50,7 @@ namespace Watchdog
         public event Action StartDemoRequested;   // synthetic demo: playback starts only when the user presses Start Demo
         public Func<string, bool> CanOpen = p => false;   // only files the index knows and that still exist
 
-        Label status, live, rec, pairLabel;
+        Label status, live, rec, pairLabel, aiChip, cloudChip;
         FlowLayoutPanel pairRow, top, buttons;
         Button copyCode, startDemo;
         string pairCode = "";
@@ -40,16 +68,17 @@ namespace Watchdog
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             SuspendLayout();
-            Text = "Meeting Supporter (trial)";
+            Text = "Intelligent Watchdog";
             FormBorderStyle = FormBorderStyle.SizableToolWindow;
             TopMost = true; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
             Font = new Font("Segoe UI", 9f);
-            Size = new Size(400, 330);
+            BackColor = Theme.Paper; ForeColor = Theme.Graphite;
+            Size = new Size(420, 420);
             MinimumSize = new Size(320, 240);
             var wa = Screen.PrimaryScreen.WorkingArea;
             Location = new Point(wa.Right - Width - 10, wa.Bottom - Height - 10);
 
-            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(4) };
+            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(6, 0, 6, 6), BackColor = Theme.Paper };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -58,22 +87,25 @@ namespace Watchdog
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            top = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0) };
-            rec = new Label { AutoSize = true, ForeColor = Color.Firebrick, Text = "● REC 0:00", Font = new Font("Segoe UI", 9f, FontStyle.Bold), Margin = new Padding(2, 2, 6, 2) };
-            status = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(2) };
-            top.Controls.AddRange(new Control[] { rec, status });
+            // Header strip: recording timer, on-device AI state and cloud state, readable at a glance.
+            top = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(-6, 0, -6, 4), Padding = new Padding(8, 6, 8, 6), BackColor = Theme.Graphite };
+            rec = new Label { AutoSize = true, ForeColor = Theme.Rec, Text = "● REC 0:00", Font = new Font("Segoe UI", 10f, FontStyle.Bold), Margin = new Padding(0, 1, 10, 1) };
+            aiChip = new Label { AutoSize = true, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Margin = new Padding(0, 2, 8, 1), Padding = new Padding(5, 1, 5, 1) };
+            cloudChip = new Label { AutoSize = true, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Margin = new Padding(0, 2, 8, 1), Padding = new Padding(5, 1, 5, 1) };
+            status = new Label { AutoSize = true, ForeColor = Theme.OnDark, Font = new Font("Segoe UI", 8f), Margin = new Padding(0, 3, 0, 1) };
+            top.Controls.AddRange(new Control[] { rec, aiChip, cloudChip, status });
 
             // Pairing code on its own line (never squeezed into the status text), with a Copy button, and the synthetic
             // demo's Start Demo button. The row is hidden once the companion is paired and no demo is waiting.
             pairRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 2, 0, 2), Visible = false };
-            pairLabel = new Label { AutoSize = true, Font = new Font("Segoe UI", 11f, FontStyle.Bold), Margin = new Padding(2, 6, 6, 2) };
-            copyCode = new Button { Text = "Copy code", AutoSize = true };
+            pairLabel = new Label { AutoSize = true, Font = new Font("Segoe UI", 11f, FontStyle.Bold), ForeColor = Theme.Graphite, Margin = new Padding(2, 6, 6, 2) };
+            copyCode = Theme.Flat(new Button { Text = "Copy code", AutoSize = true });
             copyCode.Click += (s, e) => { if (pairCode.Length > 0) { try { Clipboard.SetText(pairCode); copyCode.Text = "Copied"; } catch { } } };
-            startDemo = new Button { Text = "Start Demo", AutoSize = true, Visible = false, Enabled = false, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            startDemo = Theme.Flat(new Button { Text = "Start Demo", AutoSize = true, Visible = false, Enabled = false, Font = new Font("Segoe UI", 9f, FontStyle.Bold) }, primary: true);
             startDemo.Click += (s, e) => { startDemo.Visible = false; demoWaiting = false; UpdatePairRow(); if (StartDemoRequested != null) StartDemoRequested(); };
             pairRow.Controls.AddRange(new Control[] { pairLabel, copyCode, startDemo });
 
-            live = new Label { AutoSize = false, Dock = DockStyle.Fill, Height = 34, ForeColor = Color.Gray, Font = new Font("Segoe UI", 8f), AutoEllipsis = true, Text = "Listening. Results show up here only when you ask for something." };
+            live = new Label { AutoSize = false, Dock = DockStyle.Fill, Height = 34, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 8f), AutoEllipsis = true, Text = "Listening. Results show up here only when you ask for something." };
             cards = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = new Padding(0) };
             cards.Resize += (s, e) => { foreach (Control c in cards.Controls) c.Width = cards.ClientSize.Width - 6; };
 
@@ -86,11 +118,11 @@ namespace Watchdog
             };
 
             buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0) };
-            var comp = new Button { Text = "Companion", AutoSize = true };
-            var tele = new Button { Text = "Teleprompter", AutoSize = true };
-            cloud = new CheckBox { Text = "Cloud search", AutoSize = true, Checked = false, Margin = new Padding(6, 7, 3, 3) };
-            var stop = new Button { Text = "Stop", AutoSize = true, ForeColor = Color.Firebrick };
-            var priv = new Button { Text = "Privacy", AutoSize = true };
+            var comp = Theme.Flat(new Button { Text = "Companion", AutoSize = true });
+            var tele = Theme.Flat(new Button { Text = "Teleprompter", AutoSize = true });
+            cloud = new CheckBox { Text = "Cloud search", AutoSize = true, Checked = false, Margin = new Padding(6, 7, 3, 3), ForeColor = Theme.Slate };
+            var stop = Theme.Flat(new Button { Text = "■ Stop", AutoSize = true }, danger: true);
+            var priv = Theme.Flat(new Button { Text = "Privacy", AutoSize = true });
             priv.Click += (s, e) => { if (PrivacyRequested != null) PrivacyRequested(); };
             comp.Click += (s, e) => { if (CompanionRequested != null) CompanionRequested(); };
             tele.Click += (s, e) => { if (TeleprompterRequested != null) TeleprompterRequested(); };
@@ -129,7 +161,15 @@ namespace Watchdog
         public bool CloudOn { get { return cloud.Checked; } }
         public void CloudOff() { cloud.Checked = false; }
 
-        void Render() { status.Text = "ASR " + asr + "   " + classifier + "   cloud " + (cloud.Checked ? "ON" : "off") + (note.Length > 0 ? "   " + note : ""); }
+        void Render()
+        {
+            bool ready = classifier == "on-device ready";
+            aiChip.Text = ready ? "On-device AI" : classifier == "companion offline" ? "On-device AI: offline" : "On-device AI: " + classifier.Replace("on-device ", "").Replace("companion: ", "");
+            aiChip.BackColor = ready ? Theme.Teal : Theme.Slate; aiChip.ForeColor = ready ? Color.White : Theme.OnDark;
+            cloudChip.Text = cloud.Checked ? "Cloud search ON" : "Cloud off";
+            cloudChip.BackColor = cloud.Checked ? Theme.Paper : Theme.Graphite; cloudChip.ForeColor = cloud.Checked ? Theme.Slate : Theme.OnDark;
+            status.Text = (asr == "local" ? "Transcribing locally" : asr == "synthetic" ? "Synthetic script" : "ASR " + asr) + (note.Length > 0 ? "  ·  " + note : "");
+        }
         public void SetElapsed(string elapsed, bool stopping) { rec.Text = stopping ? "■ saving..." : "● REC " + elapsed; rec.ForeColor = stopping ? Color.DimGray : Color.Firebrick; }
         public void SetClassifier(string s) { classifier = s; Render(); }
         public void SetNote(string s) { note = s ?? ""; Render(); }
@@ -160,7 +200,7 @@ namespace Watchdog
 
         Panel Card(string tag, Color tagColor)
         {
-            var p = new Panel { Width = cards.ClientSize.Width - 6, Height = 58, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(1, 1, 1, 3), BackColor = SystemColors.Window };
+            var p = new Panel { Width = cards.ClientSize.Width - 6, Height = 58, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(1, 1, 1, 4), BackColor = Color.White };
             var t = new Label { Text = tag, AutoSize = true, ForeColor = tagColor, Font = new Font("Segoe UI", 7f, FontStyle.Bold), Location = new Point(4, 3) };
             var x = new Label { Text = "×", AutoSize = true, ForeColor = Color.Gray, Cursor = Cursors.Hand, Anchor = AnchorStyles.Top | AnchorStyles.Right };
             x.Location = new Point(p.Width - 18, 1);
@@ -175,20 +215,24 @@ namespace Watchdog
         // A local file result. Opens only when clicked.
         public void AddFiles(string query, List<FileHit> hits, string source)
         {
-            string src = source == "on_device" ? "on-device" : source == "rules_fallback" ? "rules fallback" : source == "mentioned" ? "mentioned" : "you asked";
+            string src = source == "on_device" ? "on-device AI" : source == "rules_fallback" ? "rules fallback (on-device AI unavailable)" : source == "mentioned" ? "named in the meeting" : "you searched";
             if (hits.Count == 0)
             {
-                var e = Card("FILE  ·  " + src, Color.DimGray);
+                var e = Card("NO MATCH  ·  " + src, Theme.Muted);
                 e.Height = 36;
                 e.Controls.Add(new Label { Text = "No indexed file matches \"" + query + "\".", AutoSize = true, ForeColor = Color.DimGray, Location = new Point(4, 17) });
                 return;
             }
             var best = hits[0].File;
-            var p = Card("FILE  ·  " + src + "  ·  \"" + Trunc(query, 40) + "\"", Color.SteelBlue);
-            var link = new LinkLabel { Text = Trunc(best.Name, 46), AutoSize = true, Location = new Point(4, 17), Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            bool isDrive = best.Source == "drive";
+            var p = Card((isDrive ? "GOOGLE DRIVE" : "LOCAL DOCUMENT") + "  ·  " + src + "  ·  \"" + Trunc(query, 34) + "\"", isDrive ? Theme.Slate : Theme.Teal);
+            var badge = new Label { Text = Theme.TypeTag(best.Ext), AutoSize = false, Size = new Size(40, 16), TextAlign = ContentAlignment.MiddleCenter, Location = new Point(4, 19),
+                                    Font = new Font("Segoe UI", 6.75f, FontStyle.Bold), ForeColor = Color.White, BackColor = isDrive ? Theme.Slate : Theme.Teal };
+            p.Controls.Add(badge);
+            var link = new LinkLabel { Text = Trunc(best.Name, 40), AutoSize = true, Location = new Point(48, 17), Font = new Font("Segoe UI", 9f, FontStyle.Bold), LinkColor = Theme.Graphite, ActiveLinkColor = Theme.Teal };
             link.LinkClicked += (s, e) => Open(best.Path, false);
             bool drive = best.Source == "drive";   // a picked Google Drive file: opens its Google link in the browser, no folder
-            var path = new Label { Text = (drive ? DriveLabel : Trunc(Path.GetDirectoryName(best.Path), 60)) + "   " + best.Modified.ToString("ddd MMM d"), AutoSize = true, ForeColor = Color.Gray, Font = new Font("Segoe UI", 7.5f), Location = new Point(4, 37) };
+            var path = new Label { Text = (drive ? DriveLabel : Trunc(Path.GetDirectoryName(best.Path), 54)) + "   " + best.Modified.ToString("ddd MMM d", System.Globalization.CultureInfo.InvariantCulture), AutoSize = true, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 7.5f), Location = new Point(48, 37) };
             var folder = new LinkLabel { Text = "folder", AutoSize = true, Font = new Font("Segoe UI", 7.5f), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             folder.Location = new Point(p.Width - 46, 19);
             folder.LinkClicked += (s, e) => Open(best.Path, true);
@@ -215,7 +259,7 @@ namespace Watchdog
         // Several indexed files have the title that was mentioned: list them and let the user pick. Nothing is chosen for them.
         public void AddAmbiguous(string title, List<IndexedFile> files)
         {
-            var p = Card("FILE  ·  mentioned  ·  " + files.Count + " files named \"" + Trunc(title, 34) + "\"", Color.SlateGray);
+            var p = Card("LOCAL DOCUMENT  ·  named in the meeting  ·  " + files.Count + " files named \"" + Trunc(title, 30) + "\"", Theme.Slate);
             var pick = new LinkLabel { Text = "choose which one…", AutoSize = true, Location = new Point(4, 17), Font = new Font("Segoe UI", 9f) };
             var tip = new ToolTip();
             tip.SetToolTip(pick, string.Join("\n", files.ConvertAll(f => f.Path)));
@@ -226,7 +270,7 @@ namespace Watchdog
         // A cited web result. Full answer and Google Search suggestions are shown in the companion page.
         public void AddWeb(string query, string answer, string title, string url, bool grounded, int sourceCount)
         {
-            var p = Card("WEB  ·  cloud (Gemini + Google Search)  ·  " + (grounded ? sourceCount + " source" + (sourceCount == 1 ? "" : "s") : "NOT verified"), grounded ? Color.DarkGreen : Color.DarkOrange);
+            var p = Card("CLOUD SEARCH  ·  Gemini + Google Search  ·  " + (grounded ? sourceCount + " source" + (sourceCount == 1 ? "" : "s") : "NOT verified by sources"), grounded ? Theme.Slate : Theme.Amber);
             p.Height = 74;
             p.Controls.Add(new Label { Text = Trunc(answer, 150), AutoSize = false, Width = p.Width - 10, Height = 30, Location = new Point(4, 16), Font = new Font("Segoe UI", 8f) });
             if (!string.IsNullOrEmpty(url) && (url.StartsWith("https://") || url.StartsWith("http://")))
@@ -239,7 +283,7 @@ namespace Watchdog
 
         public void AddHint(string text)
         {
-            var p = Card("NOTE", Color.DimGray);
+            var p = Card("NOTE", Theme.Muted);
             p.Height = 36;
             p.Controls.Add(new Label { Text = Trunc(text, 70), AutoSize = true, ForeColor = Color.DimGray, Location = new Point(4, 17) });
         }

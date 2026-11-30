@@ -3,13 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teleprompter (Meeting Supporter trial)</title>
+<title>Teleprompter - Intelligent Watchdog</title>
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/dist/teleprompter.js"></script>
 </head>
 <body>
+<header class="appbar"><div class="inner">
+  <div class="brand"><span class="mark" aria-hidden="true">IW</span>Intelligent Watchdog <small>Teleprompter</small></div>
+  <span class="spacer"></span>
+  <span class="small" style="color:#AEB9C4">Speech: <b id="engine" class="badge">checking...</b></span>
+</div></header>
 <main class="tp">
-  <h1>Teleprompter <small>follows your speech, English only</small></h1>
   <details id="setup" open>
     <summary>Script</summary>
     <textarea id="input" placeholder="Paste your script. Blank lines separate paragraphs."></textarea>
@@ -20,7 +24,6 @@
     <button id="stop" disabled>Stop</button>
     <button id="install" hidden>Install on-device English speech model</button>
     <button id="simulate">Simulate a speaker</button>
-    <span>Speech: <b id="engine" class="badge">checking...</b></span>
     <span class="small">Click any word to jump there. Up/Down arrows move by paragraph.</span>
   </div>
   <div id="heard"></div>
