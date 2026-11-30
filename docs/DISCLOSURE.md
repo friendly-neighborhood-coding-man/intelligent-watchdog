@@ -41,7 +41,7 @@ The contest's submission period ran from **Nov 11, 2026, 1:30 PM PT (Nov 12, 06:
 | Item | Why | Where it is checked |
 |---|---|---|
 | Cloud search success (grounded answer with App Check) | App Check (reCAPTCHA Enterprise and the debug token) was not configured. Only the failure path ran live. | Operator checklist B |
-| The default cloud model name `gemini-3.6-flash` | Not checked against Firebase's current model list. | Operator checklist B3 |
+| The default cloud model name `gemini-3.8-flash` | Listed by Firebase for Google Search grounding (checked Dec 1, 2026); not yet run live. | Operator checklist B3 |
 | Google Drive, Docs, Sheets, Slides with a real account | Tested only against the fake Google server. | Operator checklist C |
 | Google's desktop Picker returning `state` with `picked_file_ids`, and `about.get` returning `permissionId` under `drive.file` | Documented by Google but not run. Failure is safe: the sign-in is refused. | Operator checklist C5 |
 | Classic mode: the Claude CLI honouring `--permission-mode dontAsk` with path-scoped `Read` | Checked by argument tests only. No CLI call was made, because classic mode is cloud and not part of the entry. | `tests/release-blockers.tests.ps1` F1 |

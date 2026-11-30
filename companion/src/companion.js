@@ -260,7 +260,7 @@ installNetGuard(globalThis, (m, c) => log(m, c));   // before any Firebase objec
 window.addEventListener('DOMContentLoaded', async () => {
   $('start').addEventListener('click', start);
   $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
-  $('webmodel').value = localStorage.getItem('webModel') || 'gemini-3.6-flash';
+  $('webmodel').value = localStorage.getItem('webModel') || 'gemini-3.8-flash';
   $('webmodel').addEventListener('change', () => localStorage.setItem('webModel', $('webmodel').value.trim()));
   try { await api('/api/health'); setBadge('bridge', 'not paired', 'warn'); } catch { setBadge('bridge', 'helper unreachable', 'bad'); }
   await refreshAvailability();

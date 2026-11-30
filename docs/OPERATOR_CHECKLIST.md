@@ -20,7 +20,7 @@ Use synthetic data and a **test** Google account only. Stay on the free tier. Ke
 
 1. [reCAPTCHA keys](https://console.cloud.google.com/security/recaptcha): create a **website** key (don't add localhost). In [App Check](https://console.firebase.google.com/project/<project-id>/appcheck), register the web app with **reCAPTCHA Enterprise** and that key. Leave enforcement off.
 2. In `companion\firebase-config.local.json`, set `"recaptchaEnterpriseSiteKey": "<key>"` and `"appCheckDebug": true`.
-3. In the companion's **Web model** field, type a current model that supports Google Search grounding ([model list](https://firebase.google.com/docs/ai-logic/models)). The default `gemini-3.6-flash` is unverified.
+3. In the companion's **Web model** field, type a current model that supports Google Search grounding ([model list](https://firebase.google.com/docs/ai-logic/models)). The default `gemini-3.8-flash` is on Firebase's grounding list (checked Dec 1, 2026), but not yet run live.
 4. Run the demo meeting with **Cloud search** ticked. At the line "[Me] Can I check the latest IEA electricity forecast?", copy the **App Check debug token** from the DevTools Console. Add it under App Check > Apps > **Manage debug tokens**.
 5. Run it again. **Expect:** for "[Them] Can you look up...", `held back: web_needs_your_voice`, and nothing is sent. For the "[Me]" line, *Web result: grounded in N source(s)* in the companion, and a WEB card in the popup.
 
