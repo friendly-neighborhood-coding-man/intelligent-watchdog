@@ -24,6 +24,17 @@ The automated tests use **synthetic data and local fakes only**: a fake Google s
 
 The results above are from Nov 30, 2026, run on the release candidate on the author's PC (Windows 11, PowerShell 7, Chrome).
 
+## Live cloud-search smoke test
+
+`companion/test/cloud-search-smoke.mjs` checks the cloud path on its own: no helper, no pairing, no Gemini Nano. It runs these checks:
+- the local config matches the registered web app;
+- App Check is initialized in the right order;
+- the debug-token exchange succeeds, with a forced refresh;
+- the request carries `X-Firebase-AppCheck`;
+- one synthetic grounded query gets an answer.
+
+It never prints a token. Run it as in [OPERATOR_CHECKLIST.md](OPERATOR_CHECKLIST.md) part B. Dry run with an unregistered token on Dec 1: the configuration and order checks passed, and the exchange was refused with 403 as expected. A run with the registered token is pending.
+
 ## Manual and live tests
 
 These need hardware, a person or an account, so they are not part of the automated run:

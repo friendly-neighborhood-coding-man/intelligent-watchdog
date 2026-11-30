@@ -24,7 +24,8 @@ The contest's submission period ran from **Nov 11, 2026, 1:30 PM PT (Nov 12, 06:
 | Nov 25 | `534a25f`, `d8b58d6`, `4e510e5`, `a1bdc50` | Google Workspace design; read-only Google Drive for picked files (`drive.file`, desktop OAuth with PKCE, then Google's desktop Picker with a single Desktop client). |
 | Nov 29 | `e8df118` | Security hardening: file-open policy, the **network guard** that blocks the SDK's silent cloud fallback, send-time consent, Google account binding, read-only API gate, pairing lockout, and 79 tests. |
 | Nov 29 | `8a286b7`, `530d19c`, `93eaaa9`, `0bc2e23` | Read-only Google Docs, Sheets and Slides; the read viewer; the privacy and status panel; the labelled MOCK Google demo server. |
-| Nov 30 | `70bb3de` and the release commit | Fixes for the independent audit's release blockers with 64 regression tests; demo materials; on-device labels in the companion log; the `-Fixture` and `-ScreenCapture` demo switches; license, README, documentation. |
+| Nov 30 | `70bb3de`, `9ad52e3` | Fixes for the independent audit's release blockers with 64 regression tests; demo materials; on-device labels in the companion log; the `-Fixture` and `-ScreenCapture` demo switches; license, README, documentation. |
+| Dec 1 | `f0cc193` to `444edc3` | Live console setup; default grounded model; pairing-code line and manual **Start Demo**; the App Check initialization-order fix and a standalone cloud smoke test; the Graphite & Teal visual pass; the portable package (Setup.cmd, Launch Watchdog.cmd, INSTALL.md, release script). |
 
 ## Mocked or simulated features (always labelled in the app)
 
@@ -40,7 +41,7 @@ The contest's submission period ran from **Nov 11, 2026, 1:30 PM PT (Nov 12, 06:
 
 | Item | Why | Where it is checked |
 |---|---|---|
-| Cloud search success (grounded answer with App Check) | App Check (reCAPTCHA Enterprise and the debug token) was not configured. Only the failure path ran live. | Operator checklist B |
+| Cloud search success (grounded answer with App Check) | App Check is configured and enforced. The first live attempt (Dec 1) failed with HTTP 401 because of the initialization order, now fixed. A successful grounded answer has not been recorded yet. | Operator checklist B |
 | The default cloud model name `gemini-3.8-flash` | Listed by Firebase for Google Search grounding (checked Dec 1, 2026); not yet run live. | Operator checklist B3 |
 | Google Drive, Docs, Sheets, Slides with a real account | Tested only against the fake Google server. | Operator checklist C |
 | Google's desktop Picker returning `state` with `picked_file_ids`, and `about.get` returning `permissionId` under `drive.file` | Documented by Google but not run. Failure is safe: the sign-in is refused. | Operator checklist C5 |
@@ -51,5 +52,6 @@ The contest's submission period ran from **Nov 11, 2026, 1:30 PM PT (Nov 12, 06:
 ## Verified live on the author's PC
 
 - Gemini Nano classification through Firebase AI Logic in `ONLY_ON_DEVICE` mode (Nov 23): median about 3.2 s per line warm, cold start about 23 s, no network requests during classification.
+- Again on Dec 1, 03:53 KST, with the synthetic demo started by **Start Demo** after the model was ready: every line was classified on device (5 to 10 s per line on a loaded PC). The other participant's web request was held back (`web_needs_your_voice`), and the user's own request was approved.
 - Local whisper.cpp transcription of played speech, file cards, transcript export, and the teleprompter with Chrome's on-device speech recognition.
 - All automated suites (see [TESTING.md](TESTING.md)).

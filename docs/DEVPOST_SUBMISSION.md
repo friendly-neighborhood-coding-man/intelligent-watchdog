@@ -8,7 +8,7 @@ Watchdog: the meeting assistant that stays on your PC
 
 ## Elevator pitch (at most 200 characters)
 
-Gemini Nano, through Firebase AI Logic, hears "can you pull up the Q3 report?" in your meeting and finds the file. Meeting speech stays on device; the cloud answers only when you ask.
+Most meeting AI helps you remember what happened. Watchdog helps while it happens: Gemini Nano on device finds the file someone asks for; the cloud answers only when you ask.
 
 ## Platform
 
@@ -69,19 +69,19 @@ Live validation of the Google and cloud-search paths at scale, a signed installe
 
 **Requirements:** Windows 10 or 11, desktop Chrome with Gemini Nano available (about 20 GB of free disk), Node.js 20+, PowerShell 7, an FFmpeg build with the `whisper` filter, and a free Firebase project with a web app and AI Logic (Gemini Developer API). No account or credentials from us are needed, and none are included.
 
-1. Follow **Installation** in the README (clone, download the whisper model, `npm ci && npm run build` in `companion`, copy `companion\firebase-config.example.json` to `firebase-config.local.json` with your web app config, run `demo\make-demo-files.ps1`).
-2. Run the reproducible synthetic meeting, no microphone needed:
-   `pwsh -File trial.ps1 -Enable -Folder <repo>\demo-files -Transcriber synthetic -Fixture <repo>\demo\demo-meeting.txt -Restart`
-3. Press **Ctrl+Alt+M**, click **Companion**, enter the pairing code and click **Pair and start on-device model**. Wait for *On-device model: ready*. Then stop and start the meeting again (Ctrl+Alt+M twice), so every line is classified on device.
+1. Download the release ZIP (or clone), double-click **Setup.cmd** and put your Firebase web config into the file it opens (see `INSTALL.md`). Setup checks the requirements, creates the synthetic documents and selects the synthetic demo meeting. No microphone is needed.
+2. Double-click **Launch Watchdog.cmd**.
+3. Press **Ctrl+Alt+M**, click **Companion**, click **Copy code** in the popup, paste the code and click **Pair and start on-device AI**. Wait until the popup shows **On-device AI**, then press **Start Demo**.
 4. Expected: file cards for the Q3 budget report and the Friday presentation. The companion log shows `by Gemini Nano on device` for each classified line. The other participant's web request is held back with `web_needs_your_voice`.
 5. Optional: tick **Cloud search** before the "[Me] Can I check the latest IEA electricity forecast?" line. Without App Check configured you see an explicit failure note. With App Check (README > operator checklist B), you get a grounded answer with sources.
 6. Optional, Google without an account: `pwsh -NoProfile -File demo\mock-google.ps1 -Start`, then tray > **Choose Google Drive files...**, then type `MOCK Q4 launch plan` in the popup and click **read**. Everything is labelled MOCK.
 7. Automated tests (no accounts, no network): see `docs/TESTING.md`.
 
 **Live validation status [OWNER: update from the operator checklist results]:**
-- On-device classification through Firebase AI Logic: verified live on the author's PC.
-- Cloud search with App Check: implemented; live run **pending** / **passed on <date>**.
-- Google Drive, Docs, Sheets, Slides: implemented and tested against a fake Google server; live run **pending** / **passed on <date>**.
+- On-device classification through Firebase AI Logic: **verified live** on the author's PC (Nov 23, and Dec 1 at 03:53 KST with the Start Demo flow).
+- The rule that only the user's own voice can start a cloud search: **verified live** (Dec 1).
+- Cloud search with App Check (enforced): configured; the first live attempt hit HTTP 401, which was fixed (App Check is now initialized before the cloud AI instance). Grounded answer live: **pending** / **passed on <date>**.
+- Google Drive, Docs, Sheets, Slides: implemented, Google Cloud configured, tested against a fake Google server; live sign-in **pending** / **passed on <date>**.
 
 ## Links
 

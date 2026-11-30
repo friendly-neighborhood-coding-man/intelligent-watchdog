@@ -1,5 +1,7 @@
 # Intelligent Watchdog: Meeting Supporter
 
+> Most AI meeting assistants help you remember what happened. Intelligent Watchdog helps you while it is happening.
+
 **A quiet meeting assistant for Windows and Chrome that keeps meeting speech on your PC.** It listens to your meeting, transcribes it locally, and uses **Gemini Nano through Firebase AI Logic, on device**, to notice when someone asks for a document. When that happens it shows a small card with the right file from folders you chose, or from Google Drive files you picked. A cloud model is used only for a public web question that **you** ask out loud, after you switch Cloud search on for that meeting, and then only the short query leaves the PC.
 
 > **Status: experimental hackathon build (#BuildHybridAI 2026).** It is not production software. See [Status and known limitations](#status-and-known-limitations) and [docs/DISCLOSURE.md](docs/DISCLOSURE.md) for what is verified live, what is tested only against mocks, and what came before the hackathon.
@@ -68,6 +70,8 @@ The repository also contains **clcx**, the author's earlier personal helper that
 
 ## Installation
 
+**Quickest path: the portable package.** Unzip `IntelligentWatchdog-<version>.zip`, double-click **Setup.cmd**, put your Firebase web config into the file it opens, then double-click **Launch Watchdog.cmd**. See [INSTALL.md](INSTALL.md). The steps below are the same setup from a Git clone.
+
 The paths below use `D:\supporter` for the repository and `D:\AI\...` for models and the Chrome profile. Any folder works if you pass the same paths to `trial.ps1`.
 
 ```powershell
@@ -112,13 +116,13 @@ Useful `trial.ps1` switches: `-Status`, `-Enable`, `-Disable` (back to classic),
 
 ## Using it
 
-1. Press **Ctrl+Alt+M**. A small popup shows **REC**, a timer and a pairing code. The popup is hidden from screen sharing.
-2. Click **Companion**. Chrome opens `http://localhost:47613/` in the companion profile. Type the 6-digit code and click **Pair and start on-device model**. The first time, Chrome downloads Gemini Nano. Leave the tab open.
+1. Press **Ctrl+Alt+M**. A small popup shows **REC** with a timer, an **On-device AI** status chip, a **Cloud off/ON** chip and the **Pairing code** with a **Copy code** button. The popup is hidden from screen sharing (`trial.ps1 -ScreenCapture on` makes it visible for recording a demo).
+2. Click **Companion**. Chrome opens `http://localhost:47613/` in the companion profile. Paste the code and click **Pair and start on-device AI**. The first time, Chrome downloads Gemini Nano. Leave the tab open.
 3. Talk. A request such as "Could you pull up the Q3 budget report?" gets a **FILE** card within about one 15-second chunk. Click the name to open the file, or **folder** to show it in Explorer.
 4. Optional: tick **Cloud search** for this meeting. Your own clear question for public information then runs one grounded search. If another participant asks, the popup says nothing was sent.
 5. Press **Ctrl+Alt+M** or **Stop**. The transcript is saved as `.txt` and `.md` in the transcript folder (default `D:\AI\WatchdogPrivate\Transcripts`).
 
-A reproducible run without a microphone: `pwsh -File trial.ps1 -Transcriber synthetic -Fixture demo\demo-meeting.txt -Restart`. This plays a labelled synthetic transcript through the same pipeline, including on-device classification.
+A reproducible run without a microphone: `pwsh -File trial.ps1 -Transcriber synthetic -Fixture demo\demo-meeting.txt -Restart`. In this mode the meeting is prepared but does not play until you press **Start Demo** in the popup, which is enabled once the companion reports the on-device model ready. The script then goes through the same pipeline, including on-device classification.
 
 ## Demo
 
@@ -157,10 +161,11 @@ Security reviews: [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md), which covers
 
 | Area | Status |
 |---|---|
-| On-device classification with Firebase AI Logic (`ONLY_ON_DEVICE`, Gemini Nano in Chrome) | **Verified live** on the author's PC (Nov 23, 2026): median about 3.2 s per line, cold start about 23 s, no network requests. |
+| On-device classification with Firebase AI Logic (`ONLY_ON_DEVICE`, Gemini Nano in Chrome) | **Verified live** on the author's PC: Nov 23, 2026 (median about 3.2 s per line, no network requests), and again on Dec 1, 2026, 03:53 KST with the synthetic demo after **Start Demo** (5 to 10 s per line on a loaded PC, model init 36 to 171 s). |
+| Own-voice rule for cloud search | **Verified live** Dec 1, 2026: the other participant's web request was held back (`web_needs_your_voice`); the user's own request was approved. |
 | Local transcription, file cards, transcript export, teleprompter, rules fallback | Verified on the author's PC with synthetic speech and files. |
-| Cloud search (`ONLY_IN_CLOUD` + Google Search grounding + App Check) | Implemented and tested against mocks and the real SDK's failure paths. **Not yet run live** (it needs the App Check setup in the operator checklist). The default model name in the companion must be checked against Firebase's current model list. |
-| Google Drive, Docs, Sheets, Slides | Implemented and tested **against a fake Google server only**. **Not yet verified with a live Google account.** The demo uses a labelled MOCK server. |
+| Cloud search (`ONLY_IN_CLOUD` + Google Search grounding + App Check) | Implemented; App Check (reCAPTCHA Enterprise, debug provider on localhost) and AI Logic are configured with enforcement on. The first live attempt (Dec 1) failed with HTTP 401 because the companion created its AI instance before App Check; fixed in `4a32a4b`. **A successful grounded answer has not been recorded yet** (see `companion/test/cloud-search-smoke.mjs` and [docs/TESTING.md](docs/TESTING.md)). Default model `gemini-3.8-flash` is on Firebase's grounding list. |
+| Google Drive, Docs, Sheets, Slides | Implemented and tested against a fake Google server. The live Google Cloud setup is done (APIs, `drive.file`-only consent screen in Testing, Desktop client), but **a live sign-in and read have not been run yet**. The demo can use the labelled MOCK server instead. |
 | Platform | Windows only (WASAPI audio, WinForms popup, DPAPI). The companion needs desktop Chrome with Gemini Nano. |
 | Performance | Gemini Nano uses several GB of RAM in Chrome. On a loaded PC a card can take 15 to 30 s after the request. |
 | Security | The independent audit's release blockers F1 to F5 are fixed with regression tests. The remaining Low and informational findings and the folder-permission note (F7) are documented as known limitations in [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md). There is no signed installer. |
