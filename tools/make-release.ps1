@@ -29,7 +29,7 @@ foreach ($p in 'clcx-backup.ps1', 'OPTIMIZATION_V0.2_NOTES.md') { Remove-Item (J
 $bad = Get-ChildItem $pkg -Recurse -File | Where-Object {
     $_.Name -match '(?i)\.local\.json$|^google-token|google-account\.json|drive-picked\.json|\.env|\.(wav|f32|mp3|key|pem|pfx)$|client_secret' -or $_.FullName -match '(?i)\\(node_modules|\.work|demo-files|chrome-profile|Transcripts)\\' }
 $secret = Select-String -Path (Get-ChildItem $pkg -Recurse -File -Include *.json, *.js, *.ps1, *.cs, *.md, *.txt, *.cmd, *.html).FullName -Pattern 'AIza[0-9A-Za-z_-]{35}|GOCSPX-|ya29\.|1//0[0-9A-Za-z_-]{20}|-----BEGIN [A-Z ]*PRIVATE KEY' -List -ErrorAction SilentlyContinue |
-          Where-Object { $_.Path -notmatch 'RELEASE_AUDIT\.md$' }
+          Where-Object { $_.Path -notmatch 'RELEASE_AUDIT\.md$|make-release\.ps1$' }   # these two only name the patterns
 if ($bad -or $secret) { Write-Host 'REFUSED: private or secret files in the package:' -ForegroundColor Red; $bad | ForEach-Object FullName; $secret | ForEach-Object { $_.Path }; exit 1 }
 
 # 5. Zip
