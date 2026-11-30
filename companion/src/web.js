@@ -80,7 +80,10 @@ export function renderWeb(container, r) {
   card.append(head, q, a, ul);
   if (r.searchEntryPointHtml) {
     const host = document.createElement('div');
-    host.attachShadow({ mode: 'open' }).innerHTML = r.searchEntryPointHtml;
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = r.searchEntryPointHtml;
+    // Search suggestion chips must open in a new tab: navigating this tab would unload the companion (and its pairing).
+    root.querySelectorAll('a[href]').forEach((el) => { el.target = '_blank'; el.rel = 'noopener noreferrer'; });
     card.append(host);
   }
   container.append(card);
